@@ -1,0 +1,40 @@
+name: Render Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      html_code:
+        description: 'HTML code for animation'
+        required: true
+        type: string
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm install puppeteer
+
+      - name: Save HTML code
+        run: |
+          echo "${{ github.event.inputs.html_code }}" > animation.html
+
+      - name: Render frames and create video
+        run: node render.js
+
+      - name: Upload video
+        uses: actions/upload-artifact@v4
+        with:
+          name: output-video
+          path: output.mp4
