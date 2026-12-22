@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       html_code:
-        description: 'HTML code for animation'
+        description: 'Base64 encoded HTML code for animation'
         required: true
         type: string
 
@@ -28,7 +28,7 @@ jobs:
 
       - name: Save HTML code
         run: |
-          echo "${{ github.event.inputs.html_code }}" > animation.html
+          echo "${{ github.event.inputs.html_code }}" | base64 -d > animation.html
 
       - name: Render frames and create video
         run: node render.js
