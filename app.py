@@ -77,7 +77,14 @@ STRICT REQUIREMENTS:
             st.stop()
 
         data = resp.json()
-     html_code = data["result"]["choices"][0]["message"]["content"]
+     result = data.get("result", {})
+if "choices" in result:
+    html_code = result["choices"][0]["message"]["content"]
+elif "response" in result:
+    html_code = result["response"]
+else:
+    st.error(f"Unexpected response format: {data}")
+    st.stop()
         html_code = html_code.replace("```html", "").replace("```", "").strip()
 
     st.success("Animation code generated!")
