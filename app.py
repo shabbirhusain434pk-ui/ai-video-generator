@@ -77,7 +77,7 @@ STRICT REQUIREMENTS:
             st.stop()
 
         data = resp.json()
-        html_code = data["result"]["choices"][0]["message"]["content"]
+     html_code = data["result"]["choices"][0]["message"]["content"]
         html_code = html_code.replace("```html", "").replace("```", "").strip()
 
     st.success("Animation code generated!")
