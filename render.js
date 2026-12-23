@@ -7,24 +7,29 @@ const { execSync } = require('child_process');
     args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   const page = await browser.newPage();
-  await page.setViewport({ width: 1280, height: 720 });
 
   const html = fs.readFileSync('animation.html', 'utf8');
   await page.setContent(html, { waitUntil: 'networkidle0' });
 
-  // HTML سے duration اور fps پڑھیں (ڈیفالٹ: 30 سیکنڈ، 30 fps)
+  // HTML سے duration, fps اور aspect ratio پڑھیں
   const config = await page.evaluate(() => {
     return {
       duration: window.VIDEO_DURATION || 30,
-      fps: window.VIDEO_FPS || 30
+      fps: window.VIDEO_FPS || 30,
+      width: window.VIDEO_WIDTH || 1280,
+      height: window.VIDEO_HEIGHT || 720
     };
   });
 
-  const fps = Math.min(config.fps, 60); // زیادہ سے زیادہ 60 fps
-  const duration = Math.min(config.duration, 300); // زیادہ سے زیادہ 300 سیکنڈ (5 منٹ)
+  const fps = Math.min(config.fps, 60);
+  const duration = Math.min(config.duration, 300);
+  const width = config.width;
+  const height = config.height;
   const totalFrames = Math.round(fps * duration);
 
-  console.log(`Rendering ${duration}s video at ${fps}fps (${totalFrames} frames)...`);
+  await page.setViewport({ width, height });
+
+  console.log(`Rendering ${duration}s video at ${fps}fps (${totalFrames} frames), ${width}x${height}...`);
 
   if (fs.existsSync('frames')) {
     fs.rmSync('frames', { recursive: true, force: true });
