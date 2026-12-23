@@ -4,9 +4,10 @@ import base64
 import time
 
 # ===== Secrets =====
-GEMINI_API_KEY = st.secrets["GEMINI_API_KEY"]
-GITHUB_TOKEN = st.secrets["GITHUB_TOKEN"]
-GITHUB_REPO = st.secrets["GITHUB_REPO"]
+CF_API_TOKEN = st.secrets["CF_API_TOKEN"].replace("\n", "").replace(" ", "").strip()
+CF_ACCOUNT_ID = st.secrets["CF_ACCOUNT_ID"].replace("\n", "").replace(" ", "").strip()
+GITHUB_TOKEN = st.secrets["GITHUB_TOKEN"].replace("\n", "").replace(" ", "").strip()
+GITHUB_REPO = st.secrets["GITHUB_REPO"].strip()
 
 st.set_page_config(page_title="AI Video Generator", layout="centered")
 st.title("🎬 AI Video Generator")
@@ -32,43 +33,51 @@ if st.button("Generate Video"):
 
     width, height = RATIOS[ratio_label]
 
-    # ===== Step 1: Get HTML from Gemini =====
+    # ===== Step 1: Get HTML from Cloudflare Workers AI =====
     with st.spinner("Asking AI to write the animation code..."):
         system_prompt = f"""
-        You are an expert HTML/CSS/JavaScript animator.
-        Write a complete, self-contained HTML file for a {duration}-second animation about: "{topic}".
-        The video resolution is {width}x{height} pixels ({ratio_label}).
+You are an expert HTML/CSS/JavaScript animator.
+Write a complete, self-contained HTML file for a {duration}-second animation about: "{topic}".
+The video resolution is {width}x{height} pixels ({ratio_label}).
 
-        STRICT REQUIREMENTS:
-        1. At the top of the <script> tag, include these lines:
-           window.VIDEO_DURATION = {duration};
-           window.VIDEO_FPS = 30;
-           window.VIDEO_WIDTH = {width};
-           window.VIDEO_HEIGHT = {height};
-        2. Set the body/html size exactly to {width}x{height} pixels with overflow hidden and margin 0.
-        3. Define a global function:
-           window.setAnimationTime = function(percent) {{ ... }};
-           It receives a number from 0 to 100 and must update all animation states accordingly.
-        4. NO requestAnimationFrame, NO setInterval, NO CSS transitions or animations driven by time.
-           Everything must be driven ONLY by setAnimationTime(percent).
-        5. Use Canvas (with exact {width}x{height} size) or SVG or DOM elements positioned absolutely.
-        6. Include clear text captions that change over time.
-        7. Make it visually impressive: camera movement, zoom, glow, particles, smooth motion.
-        8. Output ONLY the HTML code. No explanations, no markdown fences.
-        """
+STRICT REQUIREMENTS:
+1. At the top of the <script> tag, include these lines:
+   window.VIDEO_DURATION = {duration};
+   window.VIDEO_FPS = 30;
+   window.VIDEO_WIDTH = {width};
+   window.VIDEO_HEIGHT = {height};
+2. Set the body/html size exactly to {width}x{height} pixels with overflow hidden and margin 0.
+3. Define a global function:
+   window.setAnimationTime = function(percent) {{ ... }};
+   It receives a number from 0 to 100 and must update all animation states accordingly.
+4. NO requestAnimationFrame, NO setInterval, NO CSS transitions or animations driven by time.
+   Everything must be driven ONLY by setAnimationTime(percent).
+5. Use Canvas (with exact {width}x{height} size) or SVG or DOM elements positioned absolutely.
+6. Include clear text captions that change over time.
+7. Make it visually impressive: camera movement, zoom, glow, particles, smooth motion.
+8. Output ONLY the HTML code. No explanations, no markdown fences.
+"""
 
-        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
-        payload = {
-            "contents": [{"parts": [{"text": system_prompt}]}],
-            "generationConfig": {"temperature": 0.7, "maxOutputTokens": 8192}
+        cf_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {CF_API_TOKEN}",
+            "Content-Type": "application/json"
         }
-        resp = requests.post(gemini_url, json=payload)
+        payload = {
+            "model": "@cf/meta/llama-3.1-8b-instruct",
+            "messages": [
+                {"role": "system", "content": "You are an expert HTML/CSS/JavaScript animator. Output only HTML code."},
+                {"role": "user", "content": system_prompt}
+            ],
+            "max_tokens": 8192
+        }
+        resp = requests.post(cf_url, headers=headers, json=payload)
         if resp.status_code != 200:
-            st.error(f"Gemini API error: {resp.status_code} - {resp.text}")
+            st.error(f"Cloudflare API error: {resp.status_code} - {resp.text}")
             st.stop()
 
         data = resp.json()
-        html_code = data["candidates"][0]["content"]["parts"][0]["text"]
+        html_code = data["result"]["choices"][0]["message"]["content"]
         html_code = html_code.replace("```html", "").replace("```", "").strip()
 
     st.success("Animation code generated!")
@@ -79,7 +88,7 @@ if st.button("Generate Video"):
     # ===== Step 3: Trigger GitHub Actions =====
     with st.spinner("Sending to GitHub Actions..."):
         dispatch_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/render.yml/dispatches"
-        headers = {
+        headers_gh = {
             "Authorization": f"token {GITHUB_TOKEN}",
             "Accept": "application/vnd.github+json"
         }
@@ -87,7 +96,7 @@ if st.button("Generate Video"):
             "ref": "main",
             "inputs": {"html_code": encoded}
         }
-        r = requests.post(dispatch_url, headers=headers, json=body)
+        r = requests.post(dispatch_url, headers=headers_gh, json=body)
         if r.status_code != 204:
             st.error(f"GitHub API error: {r.status_code} - {r.text}")
             st.stop()
@@ -99,7 +108,7 @@ if st.button("Generate Video"):
     run_id = None
     for _ in range(30):
         time.sleep(5)
-        rr = requests.get(runs_url, headers=headers).json()
+        rr = requests.get(runs_url, headers=headers_gh).json()
         if rr.get("workflow_runs"):
             latest = rr["workflow_runs"][0]
             if latest["status"] in ["queued", "in_progress"]:
@@ -116,7 +125,7 @@ if st.button("Generate Video"):
 
     for i in range(180):
         time.sleep(5)
-        rr = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}", headers=headers).json()
+        rr = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}", headers=headers_gh).json()
         status = rr.get("status")
         conclusion = rr.get("conclusion")
         status_text.text(f"Status: {status} ({conclusion or '...'})")
@@ -132,13 +141,13 @@ if st.button("Generate Video"):
     # ===== Step 5: Download artifact =====
     with st.spinner("Downloading video..."):
         art_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
-        arts = requests.get(art_url, headers=headers).json()
+        arts = requests.get(art_url, headers=headers_gh).json()
         if not arts.get("artifacts"):
             st.error("No artifact found.")
             st.stop()
         art_id = arts["artifacts"][0]["id"]
         zip_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/artifacts/{art_id}/zip"
-        zres = requests.get(zip_url, headers=headers, allow_redirects=True)
+        zres = requests.get(zip_url, headers=headers_gh, allow_redirects=True)
 
     st.success("Video is ready! Download below:")
     st.download_button(
