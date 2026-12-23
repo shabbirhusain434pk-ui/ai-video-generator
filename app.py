@@ -33,73 +33,97 @@ if st.button("Generate Video"):
 
     width, height = RATIOS[ratio_label]
 
-    # ===== Step 1: Get HTML from Cloudflare Workers AI =====
-    with st.spinner("Asking AI to write the animation code..."):
-        system_prompt = f"""
-You are an expert HTML/CSS/JavaScript animator.
-Write a complete, self-contained HTML file for a {duration}-second animation about: "{topic}".
-The video resolution is {width}x{height} pixels ({ratio_label}).
+    # ===== Step 1: Get HTML from Cloudflare Workers AI (with retry) =====
+    html_code = None
 
-STRICT REQUIREMENTS:
-1. At the top of the <script> tag, include these lines:
+    for attempt in range(3):
+        with st.spinner(f"Asking AI to write the animation code (attempt {attempt+1}/3)..."):
+            system_prompt = f"""
+You are an award-winning motion graphics designer and HTML5 Canvas expert.
+Create a BREATHTAKING, CINEMATIC, DETAILED HTML5 Canvas animation about: "{topic}".
+Duration: {duration} seconds. Resolution: {width}x{height}.
+
+=== VISUAL STORYTELLING (MANDATORY) ===
+You must draw a rich, detailed scene with multiple layers, NOT a blank screen with particles.
+- Draw the main subject in large, detailed shapes (e.g. a tiered skyscraper with spire, windows, and glass shine; or an anatomical heart with chambers and vessels; or a ship with hull and funnels).
+- The main subject must GROW / ASSEMBLE from 0% to 100% as `percent` increases (like a construction timelapse).
+- Add a dramatic background: multi-stop sky gradient, sun/moon, clouds, city skyline, stars, fog.
+- Add a moving CAMERA: smooth zoom-in, pan up the building, slight rotation, parallax layers.
+- Add at least 3 construction cranes that move and lift parts.
+- Add dust particles, sparks, glowing lights, and a progress beam.
+- Add large, bold, readable text captions at the bottom that change at least 5 times during the video, describing each stage of the story.
+
+=== TECHNICAL REQUIREMENTS ===
+1. Include at top of <script>:
    window.VIDEO_DURATION = {duration};
    window.VIDEO_FPS = 30;
    window.VIDEO_WIDTH = {width};
    window.VIDEO_HEIGHT = {height};
-2. Set the body/html size exactly to {width}x{height} pixels with overflow hidden and margin 0.
-3. Define a global function:
+2. Body/html must be exactly {width}x{height}px, margin 0, overflow hidden.
+3. Define:
    window.setAnimationTime = function(percent) {{ ... }};
-   It receives a number from 0 to 100 and must update all animation states accordingly.
-4. NO requestAnimationFrame, NO setInterval, NO CSS transitions or animations driven by time.
-   Everything must be driven ONLY by setAnimationTime(percent).
-5. Use Canvas (with exact {width}x{height} size) or SVG or DOM elements positioned absolutely.
-6. Include clear text captions that change over time.
-7. Make it visually impressive: camera movement, zoom, glow, particles, smooth motion.
-8. Output ONLY the HTML code. No explanations, no markdown fences.
+   percent goes from 0 to 100. ALL visuals must update inside this function.
+4. NO requestAnimationFrame, NO setInterval, NO setTimeout, NO CSS animations/transitions.
+5. Use only HTML5 Canvas 2D API (or SVG). Canvas must be {width}x{height}.
+6. Do NOT leave blank areas. Fill the entire frame with detailed visuals.
+7. Minimum 400 lines of rich, detailed JavaScript.
+8. Output ONLY raw HTML code. No markdown, no explanations, no "html" prefix.
 """
 
-        cf_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {CF_API_TOKEN}",
-            "Content-Type": "application/json"
-        }
-        payload = {
-            "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-            "messages": [
-                {"role": "system", "content": "You are an expert HTML/CSS/JavaScript animator. Output only HTML code."},
-                {"role": "user", "content": system_prompt}
-            ],
-            "max_tokens": 8192
-        }
-        resp = requests.post(cf_url, headers=headers, json=payload)
-        if resp.status_code != 200:
-            st.error(f"Cloudflare API error: {resp.status_code} - {resp.text}")
-            st.stop()
+            cf_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {CF_API_TOKEN}",
+                "Content-Type": "application/json"
+            }
+            payload = {
+                "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "messages": [
+                    {"role": "system", "content": "You are an expert HTML5 Canvas animator. Output only raw HTML code."},
+                    {"role": "user", "content": system_prompt}
+                ],
+                "max_tokens": 8192
+            }
+            resp = requests.post(cf_url, headers=headers, json=payload)
 
-        data = resp.json()
+            if resp.status_code != 200:
+                st.error(f"Cloudflare API error: {resp.status_code} - {resp.text}")
+                st.stop()
 
-        # ===== Handle both response formats =====
-        html_code = None
-        if "choices" in data:
-            html_code = data["choices"][0]["message"]["content"]
-        elif "result" in data:
-            result = data["result"]
-            if isinstance(result, dict) and "choices" in result:
-                html_code = result["choices"][0]["message"]["content"]
-            elif isinstance(result, dict) and "response" in result:
-                html_code = result["response"]
+            data = resp.json()
 
-        if not html_code:
-            st.error(f"Unexpected response format: {data}")
-            st.stop()
+            # ===== Handle response formats =====
+            raw = None
+            if "choices" in data:
+                raw = data["choices"][0]["message"]["content"]
+            elif "result" in data:
+                result = data["result"]
+                if isinstance(result, dict) and "choices" in result:
+                    raw = result["choices"][0]["message"]["content"]
+                elif isinstance(result, dict) and "response" in result:
+                    raw = result["response"]
 
-        # ===== Clean up markdown and leading 'html' word =====
-        html_code = html_code.replace("```html", "").replace("```", "")
-        if html_code.strip().lower().startswith("html"):
-            html_code = html_code.strip()[4:]
-        html_code = html_code.strip()
+            if not raw:
+                st.warning("Empty response, retrying...")
+                continue
 
-    st.success("Animation code generated!")
+            # ===== Clean up =====
+            raw = raw.replace("```html", "").replace("```", "")
+            if raw.strip().lower().startswith("html"):
+                raw = raw.strip()[4:]
+            raw = raw.strip()
+
+            # ===== Validate: must be long enough and contain setAnimationTime =====
+            if len(raw) > 3000 and "setAnimationTime" in raw and "<canvas" in raw.lower():
+                html_code = raw
+                break
+            else:
+                st.warning(f"AI code too simple (attempt {attempt+1}), retrying...")
+
+    if not html_code:
+        st.error("AI failed to generate a detailed animation code after 3 attempts.")
+        st.stop()
+
+    st.success(f"Animation code generated! ({len(html_code)} characters)")
 
     # ===== Step 2: Encode HTML to base64 =====
     encoded = base64.b64encode(html_code.encode("utf-8")).decode("utf-8")
