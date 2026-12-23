@@ -64,7 +64,7 @@ STRICT REQUIREMENTS:
             "Content-Type": "application/json"
         }
         payload = {
-            "model": "@cf/meta/llama-3.1-8b-instruct",
+            "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
             "messages": [
                 {"role": "system", "content": "You are an expert HTML/CSS/JavaScript animator. Output only HTML code."},
                 {"role": "user", "content": system_prompt}
