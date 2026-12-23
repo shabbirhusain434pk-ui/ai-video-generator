@@ -33,7 +33,7 @@ if st.button("Generate Video"):
 
     width, height = RATIOS[ratio_label]
 
-    # ===== Step 1: Get HTML from Cloudflare Workers AI (with retry) =====
+    # ===== Step 1: Get HTML from Cloudflare Workers AI =====
     html_code = None
 
     for attempt in range(3):
@@ -76,7 +76,7 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
                 "Content-Type": "application/json"
             }
             payload = {
-                "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "model": "@cf/qwen/qwen2.5-coder-32b-instruct",
                 "messages": [
                     {"role": "system", "content": "You are an expert HTML5 Canvas animator. Output only raw HTML code."},
                     {"role": "user", "content": system_prompt}
