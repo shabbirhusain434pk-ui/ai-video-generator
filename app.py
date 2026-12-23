@@ -39,35 +39,45 @@ if st.button("Generate Video"):
     for attempt in range(3):
         with st.spinner(f"Asking AI to write the animation code (attempt {attempt+1}/3)..."):
             system_prompt = f"""
-You are an award-winning motion graphics designer and HTML5 Canvas expert.
-Create a BREATHTAKING, CINEMATIC, DETAILED HTML5 Canvas animation about: "{topic}".
-Duration: {duration} seconds. Resolution: {width}x{height}.
+You are a professional medical illustrator and HTML5 Canvas artist.
+Create a STUNNING, DETAILED, FULL-SCREEN animation of: "{topic}".
+Resolution: {width}x{height}. Duration: {duration}s.
 
-=== VISUAL STORYTELLING (MANDATORY) ===
-You must draw a rich, detailed scene with multiple layers, NOT a blank screen with particles.
-- Draw the main subject in large, detailed shapes (e.g. a tiered skyscraper with spire, windows, and glass shine; or an anatomical heart with chambers and vessels; or a ship with hull and funnels).
-- The main subject must GROW / ASSEMBLE from 0% to 100% as `percent` increases (like a construction timelapse).
-- Add a dramatic background: multi-stop sky gradient, sun/moon, clouds, city skyline, stars, fog.
-- Add a moving CAMERA: smooth zoom-in, pan up the building, slight rotation, parallax layers.
-- Add at least 3 construction cranes that move and lift parts.
-- Add dust particles, sparks, glowing lights, and a progress beam.
-- Add large, bold, readable text captions at the bottom that change at least 5 times during the video, describing each stage of the story.
+=== MANDATORY VISUAL ELEMENTS ===
+1. FILL THE ENTIRE CANVAS. The main subject must occupy at least 60% of the frame.
+2. Draw a detailed anatomical human heart in the center:
+   - Two atria (upper chambers) in dark red
+   - Two ventricles (lower chambers) in bright red
+   - Aorta (large curved artery) in red
+   - Pulmonary artery in blue
+   - Superior and inferior vena cava in blue
+   - Heart valves (small white flaps)
+   - Coronary arteries (thin red lines on the surface)
+   - Textured muscle fibers (many small lines)
+3. Background: dark blue-to-black medical gradient with glowing particles, a faint human body silhouette, and ECG heartbeat line.
+4. Animate blood flow:
+   - Blue deoxygenated blood enters from vena cava into right atrium
+   - Pumps to right ventricle, then to lungs (show lung shapes on sides)
+   - Red oxygenated blood returns to left atrium, pumps to left ventricle
+   - Aorta shoots red blood out to the body
+   - Show arrows/particles moving along these paths as percent goes 0→100
+5. Add a beating scale animation: heart pulses larger/smaller smoothly.
+6. Add text captions at bottom that change 5+ times:
+   "Deoxygenated blood enters...", "Right atrium contracts...", "Blood goes to lungs...", etc.
+7. Add a moving camera: slow zoom in, slight pan.
 
-=== TECHNICAL REQUIREMENTS ===
-1. Include at top of <script>:
+=== TECHNICAL ===
+1. At top of <script>:
    window.VIDEO_DURATION = {duration};
    window.VIDEO_FPS = 30;
    window.VIDEO_WIDTH = {width};
    window.VIDEO_HEIGHT = {height};
-2. Body/html must be exactly {width}x{height}px, margin 0, overflow hidden.
-3. Define:
-   window.setAnimationTime = function(percent) {{ ... }};
-   percent goes from 0 to 100. ALL visuals must update inside this function.
-4. NO requestAnimationFrame, NO setInterval, NO setTimeout, NO CSS animations/transitions.
-5. Use only HTML5 Canvas 2D API (or SVG). Canvas must be {width}x{height}.
-6. Do NOT leave blank areas. Fill the entire frame with detailed visuals.
-7. Minimum 400 lines of rich, detailed JavaScript.
-8. Output ONLY raw HTML code. No markdown, no explanations, no "html" prefix.
+2. Body/html exactly {width}x{height}px, margin 0, overflow hidden.
+3. window.setAnimationTime = function(percent) {{ ... }};  // 0 to 100
+4. NO requestAnimationFrame, NO setInterval, NO CSS animations.
+5. Use Canvas 2D API. Canvas = {width}x{height}.
+6. Minimum 600 lines of detailed JavaScript.
+7. Output ONLY raw HTML. No markdown, no "html" prefix.
 """
 
             cf_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions"
@@ -112,7 +122,7 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
                 raw = raw.strip()[4:]
             raw = raw.strip()
 
-            # ===== Validate: must be long enough and contain setAnimationTime =====
+            # ===== Validate =====
             if len(raw) > 3000 and "setAnimationTime" in raw and "<canvas" in raw.lower():
                 html_code = raw
                 break
