@@ -77,15 +77,27 @@ STRICT REQUIREMENTS:
             st.stop()
 
         data = resp.json()
-        result = data.get("result", {})
-        if isinstance(result, dict) and "choices" in result:
-            html_code = result["choices"][0]["message"]["content"]
-        elif isinstance(result, dict) and "response" in result:
-            html_code = result["response"]
-        else:
+
+        # ===== Handle both response formats =====
+        html_code = None
+        if "choices" in data:
+            html_code = data["choices"][0]["message"]["content"]
+        elif "result" in data:
+            result = data["result"]
+            if isinstance(result, dict) and "choices" in result:
+                html_code = result["choices"][0]["message"]["content"]
+            elif isinstance(result, dict) and "response" in result:
+                html_code = result["response"]
+
+        if not html_code:
             st.error(f"Unexpected response format: {data}")
             st.stop()
-        html_code = html_code.replace("```html", "").replace("```", "").strip()
+
+        # ===== Clean up markdown and leading 'html' word =====
+        html_code = html_code.replace("```html", "").replace("```", "")
+        if html_code.strip().lower().startswith("html"):
+            html_code = html_code.strip()[4:]
+        html_code = html_code.strip()
 
     st.success("Animation code generated!")
 
