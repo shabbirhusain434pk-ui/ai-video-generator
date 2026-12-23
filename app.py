@@ -57,7 +57,7 @@ if st.button("Generate Video"):
         8. Output ONLY the HTML code. No explanations, no markdown fences.
         """
 
-        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
         payload = {
             "contents": [{"parts": [{"text": system_prompt}]}],
             "generationConfig": {"temperature": 0.7, "maxOutputTokens": 8192}
