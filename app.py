@@ -2,44 +2,59 @@ import streamlit as st
 import requests
 import base64
 import time
-import json
 
-# ===== Secrets سے keys پڑھیں =====
+# ===== Secrets =====
 GEMINI_API_KEY = st.secrets["GEMINI_API_KEY"]
 GITHUB_TOKEN = st.secrets["GITHUB_TOKEN"]
-GITHUB_REPO = st.secrets["GITHUB_REPO"]  # مثلاً: shabbirhusain434pk-ui/ai-video-generator
+GITHUB_REPO = st.secrets["GITHUB_REPO"]
 
 st.set_page_config(page_title="AI Video Generator", layout="centered")
 st.title("🎬 AI Video Generator")
-st.write("سادہ پرامپٹ لکھیں، ویڈیو خود بن جائے گی۔")
+st.write("Enter a simple prompt and get a fully rendered video automatically.")
 
-# ===== صارف سے ان پٹ =====
-topic = st.text_input("موضوع (Topic):", placeholder="مثلاً: How Burj Khalifa was built")
-duration = st.number_input("دورانیہ (سیکنڈز):", min_value=5, max_value=300, value=30, step=5)
+# ===== Aspect Ratio options =====
+RATIOS = {
+    "Landscape 16:9 (HD 1280x720)": (1280, 720),
+    "Landscape 16:9 (Full HD 1920x1080)": (1920, 1080),
+    "Portrait 9:16 (TikTok/Reels 720x1280)": (720, 1280),
+    "Square 1:1 (1080x1080)": (1080, 1080),
+}
 
-if st.button("ویڈیو بنائیں"):
+# ===== Inputs =====
+topic = st.text_input("Topic:", placeholder="e.g. How Burj Khalifa was built")
+ratio_label = st.selectbox("Aspect Ratio:", list(RATIOS.keys()))
+duration = st.number_input("Duration (seconds):", min_value=5, max_value=300, value=30, step=5)
+
+if st.button("Generate Video"):
     if not topic:
-        st.warning("پہلے موضوع لکھیں۔")
+        st.warning("Please enter a topic first.")
         st.stop()
 
-    # ===== قدم 1: Gemini سے HTML کوڈ حاصل کریں =====
-    with st.spinner("AI سے HTML کوڈ لکھوایا جا رہا ہے..."):
+    width, height = RATIOS[ratio_label]
+
+    # ===== Step 1: Get HTML from Gemini =====
+    with st.spinner("Asking AI to write the animation code..."):
         system_prompt = f"""
         You are an expert HTML/CSS/JavaScript animator.
         Write a complete, self-contained HTML file for a {duration}-second animation about: "{topic}".
-        
+        The video resolution is {width}x{height} pixels ({ratio_label}).
+
         STRICT REQUIREMENTS:
-        1. The HTML must include these two lines in a <script> tag at the top:
+        1. At the top of the <script> tag, include these lines:
            window.VIDEO_DURATION = {duration};
            window.VIDEO_FPS = 30;
-        2. The HTML must define a global function:
+           window.VIDEO_WIDTH = {width};
+           window.VIDEO_HEIGHT = {height};
+        2. Set the body/html size exactly to {width}x{height} pixels with overflow hidden and margin 0.
+        3. Define a global function:
            window.setAnimationTime = function(percent) {{ ... }};
-           This function receives a number from 0 to 100 and must update the animation state accordingly (no CSS transitions, no requestAnimationFrame, no setInterval).
-        3. All animations must be driven ONLY by setAnimationTime(percent). No real-time animation loops.
-        4. Use Canvas or SVG or CSS transforms updated inside setAnimationTime.
-        5. Include clear text captions that change over time.
-        6. Make it visually impressive (camera movement, zoom, glow, particles).
-        7. Output ONLY the HTML code, no explanations, no markdown fences.
+           It receives a number from 0 to 100 and must update all animation states accordingly.
+        4. NO requestAnimationFrame, NO setInterval, NO CSS transitions or animations driven by time.
+           Everything must be driven ONLY by setAnimationTime(percent).
+        5. Use Canvas (with exact {width}x{height} size) or SVG or DOM elements positioned absolutely.
+        6. Include clear text captions that change over time.
+        7. Make it visually impressive: camera movement, zoom, glow, particles, smooth motion.
+        8. Output ONLY the HTML code. No explanations, no markdown fences.
         """
 
         gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
@@ -54,16 +69,15 @@ if st.button("ویڈیو بنائیں"):
 
         data = resp.json()
         html_code = data["candidates"][0]["content"]["parts"][0]["text"]
-        # markdown fences ہٹا دیں اگر ہوں
         html_code = html_code.replace("```html", "").replace("```", "").strip()
 
-    st.success("HTML کوڈ تیار ہے!")
+    st.success("Animation code generated!")
 
-    # ===== قدم 2: HTML کو base64 میں بدلیں =====
+    # ===== Step 2: Encode HTML to base64 =====
     encoded = base64.b64encode(html_code.encode("utf-8")).decode("utf-8")
 
-    # ===== قدم 3: GitHub Actions کو trigger کریں =====
-    with st.spinner("GitHub Actions کو بھیجا جا رہا ہے..."):
+    # ===== Step 3: Trigger GitHub Actions =====
+    with st.spinner("Sending to GitHub Actions..."):
         dispatch_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/render.yml/dispatches"
         headers = {
             "Authorization": f"token {GITHUB_TOKEN}",
@@ -78,9 +92,9 @@ if st.button("ویڈیو بنائیں"):
             st.error(f"GitHub API error: {r.status_code} - {r.text}")
             st.stop()
 
-    st.info("رینڈرنگ شروع ہو گئی ہے۔ انتظار کریں...")
+    st.info("Rendering started. Please wait...")
 
-    # ===== قدم 4: workflow کے مکمل ہونے کا انتظار کریں =====
+    # ===== Step 4: Wait for workflow =====
     runs_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/render.yml/runs?per_page=1"
     run_id = None
     for _ in range(30):
@@ -93,40 +107,42 @@ if st.button("ویڈیو بنائیں"):
                 break
 
     if not run_id:
-        st.error("Workflow شروع نہیں ہو سکی۔")
+        st.error("Workflow did not start.")
         st.stop()
 
     progress = st.progress(0)
     status_text = st.empty()
-    for i in range(120):
+    conclusion = None
+
+    for i in range(180):
         time.sleep(5)
         rr = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}", headers=headers).json()
         status = rr.get("status")
         conclusion = rr.get("conclusion")
         status_text.text(f"Status: {status} ({conclusion or '...'})")
-        progress.progress(min((i + 1) * 100 // 120, 99))
+        progress.progress(min((i + 1) * 100 // 180, 99))
         if status == "completed":
             progress.progress(100)
             break
 
     if conclusion != "success":
-        st.error(f"رینڈرنگ ناکام ہو گئی: {conclusion}")
+        st.error(f"Rendering failed: {conclusion}")
         st.stop()
 
-    # ===== قدم 5: artifact ڈاؤن لوڈ کریں =====
-    with st.spinner("ویڈیو ڈاؤن لوڈ ہو رہی ہے..."):
+    # ===== Step 5: Download artifact =====
+    with st.spinner("Downloading video..."):
         art_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
         arts = requests.get(art_url, headers=headers).json()
         if not arts.get("artifacts"):
-            st.error("Artifact نہیں ملا۔")
+            st.error("No artifact found.")
             st.stop()
         art_id = arts["artifacts"][0]["id"]
         zip_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/artifacts/{art_id}/zip"
         zres = requests.get(zip_url, headers=headers, allow_redirects=True)
 
-    st.success("ویڈیو تیار ہے! ڈاؤن لوڈ کریں:")
+    st.success("Video is ready! Download below:")
     st.download_button(
-        label="⬇️ ویڈیو ڈاؤن لوڈ کریں (zip)",
+        label="⬇️ Download Video (zip)",
         data=zres.content,
         file_name="output-video.zip",
         mime="application/zip"
