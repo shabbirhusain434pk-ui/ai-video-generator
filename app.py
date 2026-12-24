@@ -20,8 +20,22 @@ RATIOS = {
     "Square 1:1 (1080x1080)": (1080, 1080),
 }
 
+# ===== Validation function =====
+def validate_code(code, topic):
+    code_lower = code.lower()
+    if "setanimationtime" not in code_lower:
+        return False, "Missing setAnimationTime function"
+    if "<canvas" not in code_lower and "<svg" not in code_lower:
+        return False, "Missing canvas or svg"
+    if len(code) < 3000:
+        return False, "Code too short (less than 3000 chars)"
+    if "wall" in topic.lower() or "china" in topic.lower():
+        if "mountain" not in code_lower and "ridge" not in code_lower:
+            return False, "Wall topic but no mountains/ridges in code"
+    return True, "OK"
+
 # ===== Inputs =====
-topic = st.text_input("Topic:", placeholder="e.g. How Burj Khalifa was built")
+topic = st.text_input("Topic:", placeholder="e.g. How the Great Wall of China was built")
 ratio_label = st.selectbox("Aspect Ratio:", list(RATIOS.keys()))
 duration = st.number_input("Duration (seconds):", min_value=5, max_value=300, value=30, step=5)
 
@@ -32,41 +46,53 @@ if st.button("Generate Video"):
 
     width, height = RATIOS[ratio_label]
 
-    # ===== Step 1: Get HTML from Groq =====
+    # ===== Step 1: Get HTML from Groq (with validation + retry) =====
     html_code = None
+    last_error = ""
 
     for attempt in range(3):
         with st.spinner(f"Asking Groq to write the animation code (attempt {attempt+1}/3)..."):
             system_prompt = f"""
-You are an award-winning motion graphics designer and HTML5 Canvas expert.
-Create a BREATHTAKING, CINEMATIC, DETAILED HTML5 Canvas animation about: "{topic}".
-Duration: {duration} seconds. Resolution: {width}x{height}.
+You are an expert HTML5 Canvas animator.
+Create a DETAILED, CINEMATIC animation about: "{topic}".
+Duration: {duration}s. Resolution: {width}x{height}.
 
-=== VISUAL STORYTELLING (MANDATORY) ===
-You must draw a rich, detailed scene with multiple layers, NOT a blank screen with particles.
-- Draw the main subject in large, detailed shapes (e.g. a tiered skyscraper with spire, windows, and glass shine; or an anatomical heart with chambers and vessels; or a ship with hull and funnels).
-- The main subject must GROW / ASSEMBLE from 0% to 100% as `percent` increases (like a construction timelapse).
-- Add a dramatic background: multi-stop sky gradient, sun/moon, clouds, city skyline, stars, fog.
-- Add a moving CAMERA: smooth zoom-in, pan up the building, slight rotation, parallax layers.
-- Add at least 3 construction cranes that move and lift parts.
-- Add dust particles, sparks, glowing lights, and a progress beam.
-- Add large, bold, readable text captions at the bottom that change at least 5 times during the video, describing each stage of the story.
+=== CRITICAL LAYOUT INSTRUCTIONS ===
+You MUST follow these exact vertical zones (top to bottom):
+- SKY: from y=0 to y=45% of height
+- MOUNTAINS: from y=45% to y=75% of height
+- FOREGROUND: from y=75% to y=100% of height
 
-=== TECHNICAL REQUIREMENTS ===
-1. Include at top of <script>:
-   window.VIDEO_DURATION = {duration};
-   window.VIDEO_FPS = 30;
-   window.VIDEO_WIDTH = {width};
-   window.VIDEO_HEIGHT = {height};
-2. Body/html must be exactly {width}x{height}px, margin 0, overflow hidden.
-3. Define:
-   window.setAnimationTime = function(percent) {{ ... }};
-   percent goes from 0 to 100. ALL visuals must update inside this function.
-4. NO requestAnimationFrame, NO setInterval, NO setTimeout, NO CSS animations/transitions.
-5. Use only HTML5 Canvas 2D API (or SVG). Canvas must be {width}x{height}.
-6. Do NOT leave blank areas. Fill the entire frame with detailed visuals.
-7. Minimum 400 lines of rich, detailed JavaScript.
-8. Output ONLY raw HTML code. No markdown, no explanations, no "html" prefix.
+=== IF TOPIC IS ABOUT THE GREAT WALL OF CHINA ===
+1. Draw a WINDING WALL that sits ON TOP of the mountain ridges (y=45% to y=65%).
+   - The wall MUST FOLLOW the mountain contour (go up and down with peaks).
+   - Wall thickness: 15-25px. Height: 30-50px.
+   - Grey stone color with crenellations (battlements) on top.
+   - It grows from left (x=0) to right (x=100%) as percent goes 0->100.
+2. Draw 4 WATCHTOWERS (square towers with pointed roofs) ON the wall.
+3. Draw 5 mountain ridges using Bezier curves, in green/brown colors.
+4. Draw clouds in sky, sun with rays, birds flying.
+5. Foreground: green valley, trees, small worker figures.
+6. Captions at bottom changing 5 times.
+
+=== GENERAL RULE FOR ANY TOPIC ===
+- The main subject must occupy at least 50% of the frame.
+- It must be positioned CORRECTLY relative to its environment.
+- Use gradients, shadows, and glow effects.
+- Add camera zoom/pan.
+- Add 5+ text captions.
+- Fill the ENTIRE frame, no blank areas.
+- Minimum 400 lines of detailed JavaScript.
+
+=== TECHNICAL ===
+- window.VIDEO_DURATION = {duration};
+- window.VIDEO_FPS = 30;
+- window.VIDEO_WIDTH = {width};
+- window.VIDEO_HEIGHT = {height};
+- window.setAnimationTime = function(percent) {{ ... }};
+- NO requestAnimationFrame, NO setInterval, NO CSS animations.
+- Use Canvas 2D API only. Canvas size = {width}x{height}.
+- Output ONLY raw HTML code, no markdown, no explanations.
 """
 
             groq_url = "https://api.groq.com/openai/v1/chat/completions"
@@ -96,7 +122,7 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
                 raw = data["choices"][0]["message"]["content"]
 
             if not raw:
-                st.warning("Empty response, retrying...")
+                last_error = "Empty response"
                 continue
 
             raw = raw.replace("```html", "").replace("```", "")
@@ -104,14 +130,16 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
                 raw = raw.strip()[4:]
             raw = raw.strip()
 
-            if len(raw) > 3000 and "setAnimationTime" in raw and "<canvas" in raw.lower():
+            valid, reason = validate_code(raw, topic)
+            if valid:
                 html_code = raw
                 break
             else:
-                st.warning(f"AI code too simple (attempt {attempt+1}), retrying...")
+                last_error = reason
+                st.warning(f"Attempt {attempt+1} rejected: {reason}")
 
     if not html_code:
-        st.error("AI failed to generate a detailed animation code after 3 attempts.")
+        st.error(f"AI failed to generate valid code after 3 attempts. Last error: {last_error}")
         st.stop()
 
     st.success(f"Animation code generated! ({len(html_code)} characters)")
@@ -166,7 +194,7 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
             progress.progress(100)
             break
 
-    # ===== Step 5: Download artifact (no conclusion check) =====
+    # ===== Step 5: Download artifact =====
     with st.spinner("Fetching video artifact..."):
         art_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
         arts = requests.get(art_url, headers=headers_gh).json()
