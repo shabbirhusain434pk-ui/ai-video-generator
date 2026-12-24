@@ -91,7 +91,6 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
 
             data = resp.json()
 
-            # ===== Groq (OpenAI-compatible) response =====
             raw = None
             if "choices" in data:
                 raw = data["choices"][0]["message"]["content"]
@@ -100,13 +99,11 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
                 st.warning("Empty response, retrying...")
                 continue
 
-            # ===== Clean up =====
             raw = raw.replace("```html", "").replace("```", "")
             if raw.strip().lower().startswith("html"):
                 raw = raw.strip()[4:]
             raw = raw.strip()
 
-            # ===== Validate =====
             if len(raw) > 3000 and "setAnimationTime" in raw and "<canvas" in raw.lower():
                 html_code = raw
                 break
@@ -158,29 +155,23 @@ You must draw a rich, detailed scene with multiple layers, NOT a blank screen wi
 
     progress = st.progress(0)
     status_text = st.empty()
-    conclusion = None
 
     for i in range(180):
         time.sleep(5)
         rr = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}", headers=headers_gh).json()
         status = rr.get("status")
-        conclusion = rr.get("conclusion")
-        status_text.text(f"Status: {status} ({conclusion or '...'})")
+        status_text.text(f"Status: {status}")
         progress.progress(min((i + 1) * 100 // 180, 99))
         if status == "completed":
             progress.progress(100)
             break
 
-    if conclusion != "success":
-        st.error(f"Rendering failed: {conclusion}")
-        st.stop()
-
-    # ===== Step 5: Download artifact =====
-    with st.spinner("Downloading video..."):
+    # ===== Step 5: Download artifact (no conclusion check) =====
+    with st.spinner("Fetching video artifact..."):
         art_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
         arts = requests.get(art_url, headers=headers_gh).json()
         if not arts.get("artifacts"):
-            st.error("No artifact found.")
+            st.error("No artifact found. The render may have failed. Check GitHub Actions logs.")
             st.stop()
         art_id = arts["artifacts"][0]["id"]
         zip_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/artifacts/{art_id}/zip"
