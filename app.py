@@ -84,6 +84,14 @@ You MUST follow these exact vertical zones (top to bottom):
 - Fill the ENTIRE frame, no blank areas.
 - Minimum 400 lines of detailed JavaScript.
 
+=== TIMING RULES (VERY IMPORTANT) ===
+- The main subject (wall, building, heart, etc.) MUST grow continuously from 0% to 100% of the video duration.
+- Do NOT finish building it at 50% or 60%. It must complete exactly at percent=100.
+- Use formula: progress = percent / 100; then scale your growth by progress.
+- For "Great Wall of China": wallEndX = progress * width. At percent=100, wall reaches the right edge.
+- Workers/people should move smoothly left-to-right, NOT bounce up and down.
+- Captions must change at percent 0, 20, 40, 60, 80 (5 captions total).
+
 === TECHNICAL ===
 - window.VIDEO_DURATION = {duration};
 - window.VIDEO_FPS = 30;
