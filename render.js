@@ -10,7 +10,13 @@ const { execSync } = require('child_process');
 
   const html = fs.readFileSync('animation.html', 'utf8');
 
-  await page.setContent(html, { waitUntil: 'domcontentloaded' });
+  // Inject a safe background color to prevent black gaps
+  const patchedHtml = html.replace(
+    '</style>',
+    'html, body { background: #87CEEB !important; } canvas { background: transparent; }</style>'
+  );
+
+  await page.setContent(patchedHtml, { waitUntil: 'domcontentloaded' });
 
   // Native sleep instead of removed page.waitForTimeout
   await new Promise(resolve => setTimeout(resolve, 1500));
