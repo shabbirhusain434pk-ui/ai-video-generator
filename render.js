@@ -1,82 +1,446 @@
-const puppeteer = require('puppeteer');
-const fs = require('fs');
-const { execSync } = require('child_process');
+
+const puppeteer = require("puppeteer");
+const fs = require("fs");
+const path = require("path");
+const { spawnSync } = require("child_process");
+
+
+function numberEnv(name, fallback) {
+  const value = Number(process.env[name]);
+
+  return Number.isFinite(value) && value > 0
+    ? value
+    : fallback;
+}
+
+
+function readHtmlConfig(html) {
+
+  const read = (key, fallback) => {
+
+    const pattern = new RegExp(
+      String.raw`(?:window\.)?${key}\s*=\s*(\d+(?:\.\d+)?)`,
+      "i"
+    );
+
+    const match = html.match(pattern);
+
+    return match ? Number(match[1]) : fallback;
+  };
+
+  return {
+    duration: numberEnv(
+      "VIDEO_DURATION",
+      read("VIDEO_DURATION", 30)
+    ),
+
+    fps: numberEnv(
+      "VIDEO_FPS",
+      read("VIDEO_FPS", 30)
+    ),
+
+    width: numberEnv(
+      "VIDEO_WIDTH",
+      read("VIDEO_WIDTH", 1280)
+    ),
+
+    height: numberEnv(
+      "VIDEO_HEIGHT",
+      read("VIDEO_HEIGHT", 720)
+    ),
+  };
+}
+
+
+function assertSafeConfig(config) {
+
+  if (config.duration < 1 || config.duration > 300) {
+    throw new Error(
+      `Invalid duration: ${config.duration}. Allowed: 1–300 seconds.`
+    );
+  }
+
+  if (config.fps < 1 || config.fps > 60) {
+    throw new Error(
+      `Invalid FPS: ${config.fps}. Allowed: 1–60.`
+    );
+  }
+
+  if (
+    config.width < 320 ||
+    config.width > 1920 ||
+    config.height < 320 ||
+    config.height > 1920
+  ) {
+    throw new Error(
+      `Invalid video dimensions: ${config.width}x${config.height}.`
+    );
+  }
+}
+
 
 (async () => {
-  const browser = await puppeteer.launch({
-    args: ['--no-sandbox', '--disable-setuid-sandbox']
-  });
-  const page = await browser.newPage();
 
-  const html = fs.readFileSync('animation.html', 'utf8');
+  let browser;
 
-  // Inject a safe background color to prevent black gaps
-  const patchedHtml = html.replace(
-    '</style>',
-    'html, body { background: #87CEEB !important; } canvas { background: transparent; }</style>'
-  );
+  const htmlPath = process.env.HTML_PATH || "animation.html";
+  const outputPath = process.env.OUTPUT_PATH || "output.mp4";
+  const framesDir = process.env.FRAMES_DIR || "frames";
 
-  await page.setContent(patchedHtml, { waitUntil: 'domcontentloaded' });
+  try {
 
-  // Native sleep instead of removed page.waitForTimeout
-  await new Promise(resolve => setTimeout(resolve, 1500));
+    if (!fs.existsSync(htmlPath)) {
+      throw new Error(
+        `HTML input file not found: ${htmlPath}`
+      );
+    }
 
-  const config = await page.evaluate(() => {
-    return {
-      duration: window.VIDEO_DURATION || 30,
-      fps: window.VIDEO_FPS || 30,
-      width: window.VIDEO_WIDTH || 1280,
-      height: window.VIDEO_HEIGHT || 720
-    };
-  });
+    const html = fs.readFileSync(htmlPath, "utf8");
 
-  const fps = Math.min(config.fps, 60);
-  const duration = Math.min(config.duration, 300);
-  const width = config.width;
-  const height = config.height;
-  const totalFrames = Math.round(fps * duration);
+    const config = readHtmlConfig(html);
 
-  await page.setViewport({ width, height });
+    assertSafeConfig(config);
 
-  console.log(`Rendering ${duration}s video at ${fps}fps (${totalFrames} frames), ${width}x${height}...`);
+    const fps = Math.round(config.fps);
+    const duration = config.duration;
+    const width = Math.round(config.width);
+    const height = Math.round(config.height);
 
-  if (fs.existsSync('frames')) {
-    fs.rmSync('frames', { recursive: true, force: true });
-  }
-  fs.mkdirSync('frames', { recursive: true });
+    const totalFrames = Math.ceil(duration * fps);
 
-  const hasFunction = await page.evaluate(() => typeof window.setAnimationTime === 'function');
-  if (!hasFunction) {
-    console.log('WARNING: window.setAnimationTime is not defined in the HTML!');
-  }
+    console.log(
+      `Rendering ${duration}s at ${fps}fps, ` +
+      `${width}x${height} (${totalFrames} frames)`
+    );
 
-  for (let i = 0; i < totalFrames; i++) {
-    const percent = (i / totalFrames) * 100;
 
-    await page.evaluate((p) => {
-      if (window.setAnimationTime) {
-        window.setAnimationTime(p);
-      } else {
-        document.documentElement.style.setProperty('--progress', p + '%');
-      }
-    }, percent);
+    // Prepare frame directory
 
-    await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
-
-    await page.screenshot({
-      path: `frames/frame_${String(i).padStart(5, '0')}.png`
+    fs.rmSync(framesDir, {
+      recursive: true,
+      force: true
     });
 
-    if (i % 100 === 0) {
-      console.log(`Frame ${i}/${totalFrames} done`);
+    fs.mkdirSync(framesDir, {
+      recursive: true
+    });
+
+    fs.rmSync(outputPath, {
+      force: true
+    });
+
+
+    // Launch Chromium
+
+    browser = await puppeteer.launch({
+
+      headless: true,
+
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+      ],
+
+    });
+
+
+    const page = await browser.newPage();
+
+    await page.setViewport({
+
+      width,
+      height,
+      deviceScaleFactor: 1,
+
+    });
+
+    page.setDefaultTimeout(30000);
+
+
+    // Capture browser errors
+
+    page.on("console", (message) => {
+
+      if (message.type() === "error") {
+        console.error(
+          "Browser console:",
+          message.text()
+        );
+      }
+
+    });
+
+
+    page.on("pageerror", (error) => {
+
+      console.error(
+        "Browser page error:",
+        error.message
+      );
+
+    });
+
+
+    // Load animation HTML
+
+    await page.setContent(
+      html,
+      {
+        waitUntil: "domcontentloaded",
+        timeout: 60000
+      }
+    );
+
+
+    // Wait for fonts, images and browser layout
+
+    await page.evaluate(async () => {
+
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+
+      const images = Array.from(
+        document.images || []
+      );
+
+      await Promise.all(
+        images.map((img) => {
+
+          if (img.complete) {
+            return Promise.resolve();
+          }
+
+          return new Promise((resolve) => {
+
+            img.addEventListener(
+              "load",
+              resolve,
+              { once: true }
+            );
+
+            img.addEventListener(
+              "error",
+              resolve,
+              { once: true }
+            );
+
+          });
+
+        })
+      );
+
+      await new Promise((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(resolve)
+        )
+      );
+
+    });
+
+
+    // Check animation controller
+
+    const hasFunction = await page.evaluate(
+      () => typeof window.setAnimationTime === "function"
+    );
+
+    if (!hasFunction) {
+
+      throw new Error(
+        "window.setAnimationTime(percent) is not defined in the generated HTML."
+      );
+
     }
+
+
+    // Test first frame
+
+    await page.evaluate(() => {
+      window.setAnimationTime(0);
+    });
+
+    await page.evaluate(() =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(resolve)
+        )
+      )
+    );
+
+
+    // Frame-by-frame rendering
+
+    for (let i = 0; i < totalFrames; i++) {
+
+      const percent = totalFrames <= 1
+        ? 100
+        : (i / (totalFrames - 1)) * 100;
+
+
+      await page.evaluate((p) => {
+
+        window.setAnimationTime(p);
+
+      }, percent);
+
+
+      // Wait for browser paint
+
+      await page.evaluate(() =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(resolve)
+          )
+        )
+      );
+
+
+      const filename = path.join(
+        framesDir,
+        `frame_${String(i).padStart(6, "0")}.png`
+      );
+
+
+      await page.screenshot({
+
+        path: filename,
+        type: "png",
+        omitBackground: false,
+
+      });
+
+
+      if (i % 100 === 0 || i === totalFrames - 1) {
+
+        console.log(
+          `Rendered frame ${i + 1}/${totalFrames}`
+        );
+
+      }
+
+    }
+
+
+    // Close browser
+
+    await browser.close();
+
+    browser = null;
+
+
+    // FFmpeg encoding
+
+    const ffmpegArgs = [
+
+      "-y",
+
+      "-framerate",
+      String(fps),
+
+      "-i",
+      path.join(framesDir, "frame_%06d.png"),
+
+      "-frames:v",
+      String(totalFrames),
+
+      "-c:v",
+      "libx264",
+
+      "-preset",
+      "veryfast",
+
+      "-crf",
+      "20",
+
+      "-pix_fmt",
+      "yuv420p",
+
+      "-movflags",
+      "+faststart",
+
+      outputPath,
+
+    ];
+
+
+    console.log(
+      "Encoding MP4 with FFmpeg..."
+    );
+
+
+    const ffmpeg = spawnSync(
+      "ffmpeg",
+      ffmpegArgs,
+      {
+        encoding: "utf8",
+        maxBuffer: 20 * 1024 * 1024,
+      }
+    );
+
+
+    if (ffmpeg.error) {
+      throw ffmpeg.error;
+    }
+
+
+    if (ffmpeg.status !== 0) {
+
+      console.error(
+        ffmpeg.stdout || ""
+      );
+
+      console.error(
+        ffmpeg.stderr || ""
+      );
+
+      throw new Error(
+        `FFmpeg exited with code ${ffmpeg.status}`
+      );
+
+    }
+
+
+    // Verify output
+
+    if (
+      !fs.existsSync(outputPath) ||
+      fs.statSync(outputPath).size < 10000
+    ) {
+
+      throw new Error(
+        "FFmpeg did not create a valid MP4 output."
+      );
+
+    }
+
+
+    console.log(
+      `SUCCESS: ${outputPath} ` +
+      `(${fs.statSync(outputPath).size} bytes)`
+    );
+
+
+  } catch (error) {
+
+    console.error(
+      "RENDER FAILED:",
+      error.stack || error.message || error
+    );
+
+    process.exitCode = 1;
+
+
+  } finally {
+
+    if (browser) {
+
+      await browser.close().catch(() => {});
+
+    }
+
   }
 
-  await browser.close();
-
-  execSync(
-    `ffmpeg -y -framerate ${fps} -i frames/frame_%05d.png -c:v libx264 -pix_fmt yuv420p -preset fast -crf 23 output.mp4`
-  );
-
-  console.log('Video rendered successfully: output.mp4');
 })();
