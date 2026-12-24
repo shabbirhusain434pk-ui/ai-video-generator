@@ -1,40 +1,159 @@
+
 name: Render Video
+
+run-name: Render ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
     inputs:
-      html_code:
-        description: 'Base64 encoded HTML code for animation'
+      html_path:
+        description: "Path of the HTML file committed to this repository"
         required: true
         type: string
 
+      request_id:
+        description: "Unique render request ID"
+        required: true
+        type: string
+
+      duration:
+        description: "Video duration in seconds"
+        required: true
+        type: string
+
+      width:
+        description: "Video width"
+        required: true
+        type: string
+
+      height:
+        description: "Video height"
+        required: true
+        type: string
+
+      fps:
+        description: "Frames per second"
+        required: true
+        type: string
+
+      artifact_name:
+        description: "Unique artifact name"
+        required: true
+        type: string
+
+
+permissions:
+  contents: read
+  actions: read
+
+
 jobs:
   render:
+
     runs-on: ubuntu-latest
+
+    timeout-minutes: 30
+
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
+
+      - name: Validate and prepare HTML input
+        shell: bash
+
+        env:
+          HTML_PATH: ${{ inputs.html_path }}
+
+        run: |
+
+          set -euo pipefail
+
+          case "$HTML_PATH" in
+            renders/*/animation.html)
+              ;;
+            *)
+              echo "Rejected unexpected HTML path: $HTML_PATH"
+              exit 1
+              ;;
+          esac
+
+          test -f "$HTML_PATH"
+
+          mkdir -p render-work
+
+          cp "$HTML_PATH" render-work/animation.html
+
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
+
         with:
-          node-version: '20'
+          node-version: "20"
 
-      - name: Install dependencies
+
+      - name: Install system dependencies
         run: |
+
           sudo apt-get update
+
           sudo apt-get install -y ffmpeg
-          npm install puppeteer
 
-      - name: Save HTML code
+          ffmpeg -version
+
+
+      - name: Install Puppeteer
         run: |
-          echo "${{ github.event.inputs.html_code }}" | base64 -d > animation.html
 
-      - name: Render frames and create video
+          npm install --no-save puppeteer
+
+          npx puppeteer browsers install chrome
+
+
+      - name: Render frames and encode MP4
+
+        env:
+
+          HTML_PATH: render-work/animation.html
+
+          OUTPUT_PATH: output.mp4
+
+          FRAMES_DIR: frames
+
+          VIDEO_DURATION: ${{ inputs.duration }}
+
+          VIDEO_WIDTH: ${{ inputs.width }}
+
+          VIDEO_HEIGHT: ${{ inputs.height }}
+
+          VIDEO_FPS: ${{ inputs.fps }}
+
         run: node render.js
 
-      - name: Upload video
+
+      - name: Verify output video
+        run: |
+
+          set -euo pipefail
+
+          test -s output.mp4
+
+          ffprobe -v error \
+            -show_entries format=duration,size \
+            -of default=noprint_wrappers=1 \
+            output.mp4
+
+
+      - name: Upload rendered video
         uses: actions/upload-artifact@v4
+
         with:
-          name: output-video
+
+          name: ${{ inputs.artifact_name }}
+
           path: output.mp4
+
+          if-no-files-found: error
+
+          retention-days: 2
