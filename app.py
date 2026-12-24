@@ -1,931 +1,572 @@
-
-import base64
-import json
-import re
-import time
-import uuid
-import zipfile
-from io import BytesIO
-from pathlib import PurePosixPath
-
-import requests
 import streamlit as st
+import requests
+import json
+import base64
+import time
+import re
+import zipfile
+import io
+from openai import OpenAI
 
 st.set_page_config(
-    page_title="Hybrid AI Animation Studio",
+    page_title="AI Animation Video Generator",
     page_icon="🎬",
-    layout="centered"
+    layout="wide"
 )
 
-st.title("🎬 Hybrid AI Animation Studio")
-st.caption(
-    "Generate a storyboard-driven 2.5D animation and render it as an MP4."
-)
+st.title("🎬 AI Animation Video Generator")
+st.caption("Create storyboard-driven 2.5D animated videos with AI.")
 
-# ----------------------------- Configuration -----------------------------
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
 
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GITHUB_API = "https://api.github.com"
-DEFAULT_MODEL = "openai/gpt-oss-120b"
-
-RATIOS = {
-    "Landscape 16:9 (1280×720)": (1280, 720),
-    "Landscape 16:9 (1920×1080)": (1920, 1080),
-    "Portrait 9:16 (720×1280)": (720, 1280),
-    "Square 1:1 (1080×1080)": (1080, 1080),
-}
-
-
-def secret(name, default=""):
-    value = st.secrets.get(name, default)
-    return str(value).strip() if value is not None else ""
-
-
-def api_headers(token):
-    return {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-
-
-def github_headers(token):
-    return {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-
-
-def groq_chat(api_key, model, messages, max_tokens, temperature=0.65):
-    response = requests.post(
-        GROQ_URL,
-        headers=api_headers(api_key),
-        json={
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        },
-        timeout=(20, 240),
-    )
-
-    if response.status_code != 200:
-        raise RuntimeError(
-            f"Groq API {response.status_code}: {response.text[:1200]}"
-        )
-
-    data = response.json()
-    choices = data.get("choices") or []
-
-    if not choices:
-        raise RuntimeError(
-            f"Groq returned no choices: {json.dumps(data)[:1000]}"
-        )
-
-    choice = choices[0]
-    content = choice.get("message", {}).get("content") or ""
-    finish_reason = choice.get("finish_reason")
-
-    if not content.strip():
-        raise RuntimeError("Groq returned an empty response.")
-
-    if finish_reason == "length":
-        raise RuntimeError(
-            "Groq truncated the response (finish_reason=length). "
-            "Reduce scene complexity or use a model/output limit "
-            "that supports a longer response."
-        )
-
-    return content.strip()
-
-
-def strip_code_fences(value):
-    value = value.strip()
-    value = re.sub(
-        r"^\s*```(?:html)?\s*",
-        "",
-        value,
-        flags=re.IGNORECASE
-    )
-    value = re.sub(r"\s*```\s*$", "", value)
-    return value.strip()
-
-
-def validate_html(html):
-    low = html.lower()
-    problems = []
-
-    if "<!doctype html" not in low and "<html" not in low:
-        problems.append(
-            "The response does not look like a complete HTML document."
-        )
-
-    if "<canvas" not in low:
-        problems.append("No HTML canvas element was found.")
-
-    if "setanimationtime" not in low:
-        problems.append(
-            "window.setAnimationTime(percent) is missing."
-        )
-
-    if (
-        "video_duration" not in low
-        or "video_width" not in low
-        or "video_height" not in low
-    ):
-        problems.append(
-            "VIDEO_DURATION / VIDEO_WIDTH / VIDEO_HEIGHT "
-            "configuration is incomplete."
-        )
-
-    if len(html) < 2500:
-        problems.append(
-            "The generated HTML is unusually short."
-        )
-
-    if not re.search(r"<script[\s>]", low):
-        problems.append("No JavaScript script block was found.")
-
-    if re.search(r"</html\s*>", low) is None:
-        problems.append(
-            "The HTML document appears truncated (missing </html>)."
-        )
-
-    return problems
-
-
-# ----------------------------- Storyboard AI -----------------------------
-
-def create_storyboard(
-    api_key,
-    model,
-    topic,
-    duration,
-    width,
-    height
-):
-    system = """You are a professional animation director and storyboard artist.
-
-Return ONLY valid JSON. No markdown fences or commentary.
-
-Create a concise, visually specific storyboard for a polished hybrid 2D/2.5D animated short.
-
-Use 5 to 8 scenes depending on duration.
-Every scene must have a distinct visual action and a clear transition.
-
-Keep the same character designs, clothing, proportions,
-environment layout, and palette across scenes.
-
-Avoid generic filler, repeated shots, static poster-like
-compositions, and text-heavy screens.
-
-The visual language should combine layered 2D illustration,
-dimensional lighting, parallax depth, expressive character
-animation, and cinematic camera movement.
-
-Each scene must specify:
-time_start_seconds,
-time_end_seconds,
-environment,
-foreground,
-midground,
-background,
-subject_action,
-secondary_motion,
-camera,
-lighting,
-transition,
-emotional_beat.
-
-Make actions physically readable and achievable with
-procedural Canvas drawing. Use coherent scene continuity."""
-
-    user = f"""Topic: {topic}
-
-Total duration: {duration} seconds
-Canvas: {width}x{height}
-
-Create the storyboard as JSON with this exact top-level shape:
-
-{{
-  "title": "...",
-  "visual_style": "...",
-  "palette": ["..."],
-  "characters": [
-    {{
-      "name": "...",
-      "appearance": "...",
-      "clothing": "...",
-      "distinctive_features": "..."
-    }}
-  ],
-  "scenes": [
-    {{
-      "time_start_seconds": 0,
-      "time_end_seconds": 5,
-      "environment": "...",
-      "foreground": "...",
-      "midground": "...",
-      "background": "...",
-      "subject_action": "...",
-      "secondary_motion": "...",
-      "camera": "...",
-      "lighting": "...",
-      "transition": "...",
-      "emotional_beat": "..."
-    }}
-  ]
-}}
-
-Ensure scene times cover the full duration from 0 to {duration}
-without gaps or overlaps."""
-
-    raw = groq_chat(
-        api_key,
-        model,
-        [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user}
-        ],
-        max_tokens=5000,
-        temperature=0.55,
-    )
-
-    raw = re.sub(
-        r"^\s*```(?:json)?\s*",
-        "",
-        raw,
-        flags=re.IGNORECASE
-    )
-    raw = re.sub(r"\s*```\s*$", "", raw)
-
+def get_secret(name, default=""):
     try:
-        board = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"Storyboard JSON was invalid: {exc}. Try generating again."
-        ) from exc
+        return st.secrets.get(name, default)
+    except Exception:
+        return default
 
-    scenes = board.get("scenes")
+GROQ_API_KEY = get_secret("GROQ_API_KEY")
+GITHUB_TOKEN = get_secret("GITHUB_TOKEN")
+GITHUB_REPO = get_secret("GITHUB_REPO")
+GROQ_MODEL = get_secret("GROQ_MODEL", "openai/gpt-oss-120b")
+GITHUB_BRANCH = get_secret("GITHUB_BRANCH", "main")
+GITHUB_WORKFLOW = get_secret("GITHUB_WORKFLOW", "render.yml")
 
-    if not isinstance(scenes, list) or len(scenes) < 4:
-        raise RuntimeError(
-            "Storyboard did not contain at least four usable scenes."
-        )
+GITHUB_API = "https://api.github.com"
 
-    return board
+# --------------------------------------------------
+# GITHUB HELPERS
+# --------------------------------------------------
+
+def github_headers():
+    return {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    }
 
 
-# ----------------------------- Animation HTML AI -----------------------------
-
-def generate_animation_html(
-    api_key,
-    model,
-    topic,
-    duration,
-    width,
-    height,
-    storyboard
-):
-    system = """You are a senior HTML5 Canvas animation engineer
-and animation director.
-
-Output ONLY one complete, runnable HTML document.
-No markdown fences, no explanation.
-
-Build a polished, visually rich 2D/2.5D hybrid animation
-using Canvas 2D. This is a real animated short, not a
-static illustration or slideshow.
-
-TECHNICAL CONTRACT:
-
-- Set window.VIDEO_DURATION, window.VIDEO_FPS=30,
-  window.VIDEO_WIDTH, window.VIDEO_HEIGHT.
-
-- Create a canvas whose internal pixel dimensions
-  exactly match VIDEO_WIDTH and VIDEO_HEIGHT.
-
-- Define window.setAnimationTime = function(percent),
-  where percent is 0..100.
-
-- Rendering must be deterministic and random-access:
-  the frame at 42% must look identical regardless of
-  which frame was rendered before it.
-  Do not accumulate movement using previous frame state.
-
-- Every animated property must be computed from the
-  supplied percent / absolute timeline time.
-
-- Do not use requestAnimationFrame, setInterval,
-  setTimeout, CSS animations, video, external images,
-  external libraries, or network assets.
-  The renderer controls time manually.
-
-- Draw the complete background on every call before
-  drawing foreground elements. Never leave transparent
-  or unpainted pixels.
-
-- Use multiple depth layers (background, midground,
-  foreground), atmospheric perspective, parallax camera
-  offsets, gradients, shadows, highlights, and coherent lighting.
-
-- Create identifiable characters/subjects with consistent
-  design across all scenes. Give them meaningful body/pose
-  movement using procedural shapes, joints, limbs,
-  facial features, and secondary motion where appropriate.
-
-- Animate scene-specific actions, not just global scaling.
-  Include clear action beats, camera pans/zooms/tracking,
-  and scene transitions. Avoid abrupt unrelated scene changes.
-
-- Use smooth easing and interpolation.
-  Keep important action visible and inside the frame.
-
-- Add tasteful on-screen titles/captions only when they
-  improve the story; keep them readable and away from
-  the main subject.
-
-- Use helper functions for gradients, paths, layered scenery,
-  characters, particles, lighting, text, and camera transforms.
-  Keep code organized and commented.
-
-- Do not satisfy the task by drawing a few primitive shapes only.
-  Build a composed scene with rich details and multiple
-  animated elements.
-
-- No audio is required.
-
-- Ensure all drawing calls are valid Canvas 2D API calls
-  and guard against invalid values.
-
-- The HTML must run locally in Chromium without a server.
-
-QUALITY TARGET:
-
-Premium stylized 2.5D animation, rich natural colors,
-balanced exposure, controlled contrast, detailed shadows,
-warm highlights, consistent art direction, and smooth motion.
-
-Before output, mentally verify the document is complete and
-setAnimationTime(0), setAnimationTime(50), and
-setAnimationTime(100) all render valid frames."""
-
-    user = f"""Create the complete animation HTML now.
-
-TOPIC: {topic}
-DURATION: {duration} seconds
-RESOLUTION: {width}x{height}
-FPS: 30
-
-APPROVED STORYBOARD (follow it closely and preserve continuity):
-
-{json.dumps(storyboard, ensure_ascii=False)}
-
-IMPLEMENTATION REQUIREMENTS:
-
-1. Use the storyboard scenes and their time ranges
-   to drive the visual sequence.
-
-2. Build reusable drawing functions and a scene renderer
-   for each scene.
-
-3. Use smooth crossfades or visually motivated transitions
-   between scenes; do not use a static slideshow.
-
-4. Make characters and important objects move with visible
-   action (walking, turning, reaching, reacting, operating,
-   flowing, etc. as appropriate to the topic).
-
-5. Add multiple independent moving elements in each scene:
-   environment motion, character motion, particles/weather/props,
-   and camera movement where appropriate.
-
-6. The first frame must already be a complete attractive
-   composition. The last frame must also be complete.
-
-7. Ensure exact full-duration coverage.
-   Do not make the subject simply grow continuously
-   for the whole video.
-
-8. Include a small unobtrusive title only if appropriate.
-   Do not force captions into every scene.
-
-9. Return a full HTML document with closing tags
-   and no truncated sections."""
-
-    raw = groq_chat(
-        api_key,
-        model,
-        [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user}
-        ],
-        max_tokens=16000,
-        temperature=0.7,
+def dispatch_workflow(html_code, duration, width, height, fps, request_id, artifact_name):
+    url = (
+        f"{GITHUB_API}/repos/{GITHUB_REPO}/actions/"
+        f"workflows/{GITHUB_WORKFLOW}/dispatches"
     )
 
-    return strip_code_fences(raw)
-
-
-# ----------------------------- GitHub Functions -----------------------------
-
-def github_get(token, url, params=None):
-    response = requests.get(
-        url,
-        headers=github_headers(token),
-        params=params,
-        timeout=(20, 60)
-    )
-
-    if response.status_code >= 400:
-        raise RuntimeError(
-            f"GitHub API {response.status_code}: {response.text[:1200]}"
-        )
-
-    return response.json()
-
-
-def upload_html_to_repo(token, repo, branch, path, html):
-    url = f"{GITHUB_API}/repos/{repo}/contents/{path}"
-
-    content = base64.b64encode(
-        html.encode("utf-8")
+    encoded_html = base64.b64encode(
+        html_code.encode("utf-8")
     ).decode("ascii")
 
     payload = {
-        "message": (
-            f"Add animation render input "
-            f"{PurePosixPath(path).parent.name}"
-        ),
-        "content": content,
-        "branch": branch,
+        "ref": GITHUB_BRANCH,
+        "inputs": {
+            "html_code": encoded_html,
+            "request_id": request_id,
+            "duration": str(duration),
+            "width": str(width),
+            "height": str(height),
+            "fps": str(fps),
+            "artifact_name": artifact_name
+        }
     }
-
-    response = requests.put(
-        url,
-        headers=github_headers(token),
-        json=payload,
-        timeout=(20, 120)
-    )
-
-    if response.status_code not in (200, 201):
-        raise RuntimeError(
-            f"Could not upload HTML to GitHub "
-            f"({response.status_code}): {response.text[:1500]}. "
-            "Check that the GitHub token has Contents: "
-            "Read and write permission."
-        )
-
-    return response.json()
-
-
-def dispatch_workflow(
-    token,
-    repo,
-    workflow_file,
-    branch,
-    inputs
-):
-    url = (
-        f"{GITHUB_API}/repos/{repo}/actions/"
-        f"workflows/{workflow_file}/dispatches"
-    )
 
     response = requests.post(
         url,
-        headers=github_headers(token),
-        json={
-            "ref": branch,
-            "inputs": inputs
-        },
-        timeout=(20, 60)
+        headers=github_headers(),
+        json=payload,
+        timeout=60
     )
 
     if response.status_code != 204:
-        raise RuntimeError(
-            f"Workflow dispatch failed "
-            f"({response.status_code}): {response.text[:1500]}. "
-            "Check Actions: write permission and workflow filename."
+        raise Exception(
+            f"GitHub workflow dispatch failed "
+            f"({response.status_code}): {response.text}"
         )
 
 
-def list_workflow_runs(
-    token,
-    repo,
-    workflow_file,
-    branch
-):
+def find_workflow_run(request_id, timeout=180):
     url = (
-        f"{GITHUB_API}/repos/{repo}/actions/"
-        f"workflows/{workflow_file}/runs"
+        f"{GITHUB_API}/repos/{GITHUB_REPO}/actions/"
+        f"workflows/{GITHUB_WORKFLOW}/runs"
     )
 
-    return github_get(
-        token,
-        url,
-        params={
-            "branch": branch,
-            "event": "workflow_dispatch",
-            "per_page": 20
-        }
-    ).get("workflow_runs", [])
+    start = time.time()
 
-
-def wait_for_run(
-    token,
-    repo,
-    workflow_file,
-    branch,
-    previous_ids,
-    request_id,
-    timeout_seconds=120
-):
-    deadline = time.time() + timeout_seconds
-
-    url = (
-        f"{GITHUB_API}/repos/{repo}/actions/"
-        f"workflows/{workflow_file}/runs"
-    )
-
-    while time.time() < deadline:
-        runs = github_get(
-            token,
+    while time.time() - start < timeout:
+        response = requests.get(
             url,
+            headers=github_headers(),
             params={
-                "branch": branch,
+                "branch": GITHUB_BRANCH,
                 "event": "workflow_dispatch",
-                "per_page": 20
-            }
-        ).get("workflow_runs", [])
+                "per_page": 30
+            },
+            timeout=30
+        )
+
+        if response.status_code != 200:
+            raise Exception(
+                f"Could not check workflow runs: {response.text}"
+            )
+
+        runs = response.json().get("workflow_runs", [])
 
         for run in runs:
-            title = run.get("display_title", "") or ""
-
-            if (
-                run.get("id") not in previous_ids
-                and request_id in title
-            ):
+            if request_id in str(run.get("display_title", "")):
                 return run["id"]
-
-        time.sleep(3)
-
-    raise RuntimeError(
-        "GitHub accepted the dispatch but no new workflow "
-        "run appeared within 2 minutes."
-    )
-
-
-def wait_for_completion(
-    token,
-    repo,
-    run_id,
-    timeout_seconds=1200
-):
-    url = f"{GITHUB_API}/repos/{repo}/actions/runs/{run_id}"
-
-    deadline = time.time() + timeout_seconds
-
-    while time.time() < deadline:
-        run = github_get(token, url)
-
-        status = run.get("status")
-        conclusion = run.get("conclusion")
-
-        yield status, conclusion, run
-
-        if status == "completed":
-            return
 
         time.sleep(5)
 
-    raise TimeoutError(
-        "Rendering exceeded the 20-minute wait limit. "
-        "Check the GitHub Actions run log."
+    raise Exception(
+        "GitHub Actions نے ویڈیو رینڈرنگ شروع نہیں کی۔ "
+        "کچھ دیر بعد دوبارہ کوشش کریں۔"
     )
 
 
-def download_video_artifact(
-    token,
-    repo,
-    run_id,
-    expected_name
-):
+def wait_for_workflow(run_id, timeout=1800):
+    url = f"{GITHUB_API}/repos/{GITHUB_REPO}/actions/runs/{run_id}"
+    start = time.time()
+
+    progress = st.progress(0)
+    status_text = st.empty()
+
+    while time.time() - start < timeout:
+        response = requests.get(
+            url,
+            headers=github_headers(),
+            timeout=30
+        )
+
+        if response.status_code != 200:
+            raise Exception(
+                f"Could not check render status: {response.text}"
+            )
+
+        run = response.json()
+        status = run.get("status")
+        conclusion = run.get("conclusion")
+
+        elapsed = int(time.time() - start)
+        progress.progress(min(95, int((elapsed / timeout) * 100)))
+
+        status_text.info(
+            f"Rendering video on GitHub Actions... "
+            f"Status: {status} | Time: {elapsed}s"
+        )
+
+        if status == "completed":
+            progress.progress(100)
+
+            if conclusion == "success":
+                status_text.success("Video rendering completed!")
+                return
+
+            raise Exception(
+                "GitHub video rendering failed. "
+                f"Workflow conclusion: {conclusion}. "
+                f"Run details: {run.get('html_url', '')}"
+            )
+
+        time.sleep(8)
+
+    raise Exception("Video rendering timed out. Please try again.")
+
+
+def download_video_artifact(run_id, artifact_name):
     url = (
-        f"{GITHUB_API}/repos/{repo}/actions/"
+        f"{GITHUB_API}/repos/{GITHUB_REPO}/actions/"
         f"runs/{run_id}/artifacts"
     )
 
-    data = github_get(token, url)
-    artifacts = data.get("artifacts", [])
+    response = requests.get(
+        url,
+        headers=github_headers(),
+        timeout=30
+    )
 
-    artifact = next(
+    if response.status_code != 200:
+        raise Exception(
+            f"Could not retrieve artifact: {response.text}"
+        )
+
+    artifacts = response.json().get("artifacts", [])
+
+    selected = next(
         (
-            a for a in artifacts
-            if a.get("name") == expected_name
+            item for item in artifacts
+            if item.get("name") == artifact_name
+            and not item.get("expired", False)
         ),
         None
     )
 
-    if artifact is None:
-        names = ", ".join(
-            a.get("name", "?") for a in artifacts
-        ) or "none"
-
-        raise RuntimeError(
-            f"Expected artifact '{expected_name}' not found. "
-            f"Artifacts returned: {names}"
+    if not selected:
+        raise Exception(
+            "Video artifact was not found. "
+            "Check the GitHub Actions run."
         )
 
-    zip_url = (
-        f"{GITHUB_API}/repos/{repo}/actions/"
-        f"artifacts/{artifact['id']}/zip"
+    download_url = selected["archive_download_url"]
+
+    file_response = requests.get(
+        download_url,
+        headers=github_headers(),
+        timeout=180
     )
 
-    response = requests.get(
-        zip_url,
-        headers=github_headers(token),
-        timeout=(30, 180)
-    )
-
-    if response.status_code != 200:
-        raise RuntimeError(
-            f"Artifact download failed "
-            f"({response.status_code}): {response.text[:1000]}"
+    if file_response.status_code != 200:
+        raise Exception(
+            f"Artifact download failed: {file_response.text}"
         )
 
-    with zipfile.ZipFile(BytesIO(response.content)) as archive:
-        mp4_names = [
+    with zipfile.ZipFile(io.BytesIO(file_response.content)) as archive:
+        mp4_files = [
             name for name in archive.namelist()
             if name.lower().endswith(".mp4")
         ]
 
-        if not mp4_names:
-            raise RuntimeError(
-                "Artifact ZIP did not contain an MP4 file."
-            )
+        if not mp4_files:
+            raise Exception("No MP4 video found in the artifact.")
 
-        return archive.read(mp4_names[0])
+        return archive.read(mp4_files[0])
 
 
-# ----------------------------- User Interface -----------------------------
+# --------------------------------------------------
+# GROQ AI HELPERS
+# --------------------------------------------------
+
+def groq_client():
+    if not GROQ_API_KEY:
+        raise Exception("GROQ_API_KEY is missing from Streamlit Secrets.")
+
+    return OpenAI(
+        api_key=GROQ_API_KEY,
+        base_url="https://api.groq.com/openai/v1"
+    )
+
+
+def ask_groq(prompt, max_tokens=12000, temperature=0.7):
+    client = groq_client()
+
+    response = client.chat.completions.create(
+        model=GROQ_MODEL,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are an expert cinematic animation director, "
+                    "storyboard artist, 2.5D animation engineer, "
+                    "and creative HTML animation developer."
+                )
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        temperature=temperature,
+        max_tokens=max_tokens
+    )
+
+    return response.choices[0].message.content.strip()
+
+
+def extract_json(text):
+    text = re.sub(r"^```(?:json)?\s*", "", text.strip())
+    text = re.sub(r"\s*```$", "", text)
+
+    start = text.find("{")
+    end = text.rfind("}")
+
+    if start == -1 or end == -1:
+        raise Exception("AI did not return valid storyboard JSON.")
+
+    return json.loads(text[start:end + 1])
+
+
+def create_storyboard(user_prompt, duration):
+    prompt = f"""
+Create a professional storyboard in valid JSON for a cinematic
+2.5D animated video.
+
+USER'S VIDEO IDEA:
+{user_prompt}
+
+TOTAL VIDEO DURATION: {duration} seconds.
+
+Return JSON only, using this structure:
+
+{{
+  "title": "Video title",
+  "visual_style": "Detailed visual style",
+  "color_grade": "Color grading description",
+  "scenes": [
+    {{
+      "scene_number": 1,
+      "start": 0,
+      "end": 5,
+      "description": "What happens visually",
+      "background": "Detailed environment",
+      "foreground": "Foreground elements",
+      "characters": [
+        {{
+          "name": "Character name",
+          "appearance": "Detailed appearance",
+          "action": "Character movement and expression"
+        }}
+      ],
+      "camera": "Camera movement and framing",
+      "lighting": "Lighting direction and mood",
+      "effects": "Atmosphere, particles, depth and effects"
+    }}
+  ]
+}}
+
+IMPORTANT:
+- Create enough scenes to cover the complete duration.
+- Scene timings must be continuous and must not overlap.
+- Make every scene visually active and meaningful.
+- Maintain consistent character designs and environments.
+- Use cinematic composition and layered 2.5D depth.
+- Include foreground, middle-ground and background layers.
+- Use camera movement, parallax, perspective and depth.
+- Give the story a clear beginning, development and ending.
+- Do not add explanations outside the JSON.
+"""
+
+    result = ask_groq(prompt, max_tokens=5000, temperature=0.6)
+    storyboard = extract_json(result)
+
+    if not storyboard.get("scenes"):
+        raise Exception("The storyboard contains no scenes.")
+
+    return storyboard
+
+
+def create_animation_html(storyboard, duration, width, height, fps):
+    storyboard_json = json.dumps(
+        storyboard,
+        ensure_ascii=False,
+        indent=2
+    )
+
+    prompt = f"""
+You are an expert HTML5 cinematic animation developer.
+
+Create a complete, self-contained HTML animation using the storyboard below.
+
+STORYBOARD:
+{storyboard_json}
+
+VIDEO SETTINGS:
+Duration: {duration} seconds
+Width: {width}
+Height: {height}
+FPS: {fps}
+
+OUTPUT REQUIREMENTS:
+
+1. Return a complete HTML document only. No Markdown fences.
+2. Use HTML, CSS, SVG and JavaScript. Do not use external assets,
+   external libraries, remote images or network requests.
+3. Create a polished cinematic 2.5D animation, not simple stick figures
+   or basic flat drawings.
+4. Use detailed layered environments, illustrated characters,
+   foreground objects, middle-ground elements and distant backgrounds.
+5. Use parallax movement, camera pans, zooms, depth, shadows,
+   lighting, atmospheric perspective and smooth motion.
+6. Animate characters and objects with meaningful actions.
+7. Use carefully composed scenes with visual continuity.
+8. Use rich natural cinematic colors, balanced exposure, detailed shadows,
+   warm highlights, realistic environmental tones and controlled contrast.
+9. Avoid washed-out colors, muddy shadows, excessive saturation
+   and overly dark scenes.
+10. Use smooth animation and transitions between storyboard scenes.
+11. Make the visual content fill the video frame.
+12. Do not display browser controls, UI panels or debugging information.
+
+CRITICAL RENDERER COMPATIBILITY:
+
+The HTML MUST define these JavaScript globals:
+
+window.VIDEO_DURATION = {duration};
+window.VIDEO_WIDTH = {width};
+window.VIDEO_HEIGHT = {height};
+window.VIDEO_FPS = {fps};
+
+The HTML MUST implement:
+
+window.setAnimationTime = function(percent) {{
+    // Set the entire animation to the requested timeline position.
+    // percent ranges from 0 to 1.
+}};
+
+The renderer will call setAnimationTime repeatedly to capture
+individual frames. Therefore, the animation MUST be deterministic:
+each call must display the correct frame for that exact timeline position,
+regardless of previous calls.
+
+Do not rely only on real-time requestAnimationFrame progression.
+Use the supplied percent value to calculate scene timing, object positions,
+camera positions and animation states.
+
+Ensure the page renders correctly at the exact requested video dimensions.
+Wait for fonts and all local visual elements to be ready immediately.
+The final HTML must work in headless Chromium.
+
+Return ONLY the complete HTML source code.
+"""
+
+    html = ask_groq(
+        prompt,
+        max_tokens=16000,
+        temperature=0.5
+    )
+
+    html = re.sub(r"^```(?:html)?\s*", "", html.strip())
+    html = re.sub(r"\s*```$", "", html)
+
+    if "<html" not in html.lower() or "setAnimationTime" not in html:
+        raise Exception(
+            "AI generated HTML is incomplete or missing setAnimationTime()."
+        )
+
+    return html
+
+
+# --------------------------------------------------
+# USER INTERFACE
+# --------------------------------------------------
 
 with st.sidebar:
-    st.subheader("Render settings")
+    st.header("⚙️ Video Settings")
 
-    model = st.text_input(
-        "Groq model",
-        value=secret("GROQ_MODEL", DEFAULT_MODEL)
+    duration = st.selectbox(
+        "Video Duration",
+        [15, 20, 30, 45, 60],
+        index=2
     )
 
-    branch = st.text_input(
-        "GitHub branch",
-        value=secret("GITHUB_BRANCH", "main")
+    resolution = st.selectbox(
+        "Resolution",
+        ["1280x720", "1920x1080"],
+        index=0
     )
 
-    workflow_file = st.text_input(
-        "Workflow file",
-        value=secret("GITHUB_WORKFLOW", "render.yml")
+    fps = st.selectbox(
+        "Frames Per Second",
+        [24, 30],
+        index=0
     )
 
-    st.caption(
-        "The GitHub token needs Contents: Read and write, "
-        "Actions: Read and write."
-    )
+    width, height = map(int, resolution.split("x"))
 
+    st.divider()
+    st.caption("Powered by Groq AI and GitHub Actions.")
 
-topic = st.text_area(
-    "What should the animation show?",
+video_prompt = st.text_area(
+    "Describe your animation video",
     placeholder=(
-        "Example: A young explorer discovers "
-        "an ancient hidden city in a jungle."
+        "Example: A brave young explorer discovers an ancient "
+        "hidden city deep inside a mysterious jungle..."
     ),
-    height=100,
+    height=150
 )
 
-ratio_label = st.selectbox(
-    "Video format",
-    list(RATIOS.keys())
-)
-
-duration = st.slider(
-    "Duration (seconds)",
-    min_value=5,
-    max_value=120,
-    value=30,
-    step=5
-)
-
-st.caption(
-    "For reliable first tests, start with 15–30 seconds at 720p."
-)
-
-
-if st.button(
-    "Generate hybrid animation",
+generate = st.button(
+    "🎬 Generate Animation Video",
     type="primary",
     use_container_width=True
-):
+)
 
-    groq_key = secret("GROQ_API_KEY")
-    github_token = secret("GITHUB_TOKEN")
-    repo = secret("GITHUB_REPO")
+# --------------------------------------------------
+# GENERATION PIPELINE
+# --------------------------------------------------
 
-    if not groq_key or not github_token or not repo:
-        st.error(
-            "Add GROQ_API_KEY, GITHUB_TOKEN, and GITHUB_REPO "
-            "to Streamlit Secrets."
-        )
+if generate:
+    if not video_prompt.strip():
+        st.warning("Please enter your video idea.")
         st.stop()
 
-    if not topic.strip():
-        st.warning("Enter an animation topic first.")
+    if not GROQ_API_KEY:
+        st.error("GROQ_API_KEY is missing from Streamlit Secrets.")
         st.stop()
 
-    if (
-        "/" not in repo
-        or repo.startswith("/")
-        or repo.endswith("/")
-    ):
-        st.error(
-            "GITHUB_REPO must use the format owner/repository."
-        )
+    if not GITHUB_TOKEN or not GITHUB_REPO:
+        st.error("GitHub credentials are missing from Streamlit Secrets.")
         st.stop()
 
-    width, height = RATIOS[ratio_label]
-
-    request_id = uuid.uuid4().hex[:12]
-
-    html_path = f"renders/{request_id}/animation.html"
-    artifact_name = f"animation-{request_id}"
+    if "/" not in GITHUB_REPO:
+        st.error("GITHUB_REPO must use the format owner/repository.")
+        st.stop()
 
     try:
-
-        with st.spinner(
-            "1/5 — Creating a scene-by-scene storyboard..."
-        ):
+        with st.spinner("Creating cinematic storyboard..."):
             storyboard = create_storyboard(
-                groq_key,
-                model,
-                topic.strip(),
-                duration,
-                width,
-                height
+                video_prompt.strip(),
+                duration
             )
 
-        with st.expander("View generated storyboard"):
+        st.success(
+            f"Storyboard created: {len(storyboard['scenes'])} scenes"
+        )
+
+        with st.expander("View Storyboard"):
             st.json(storyboard)
 
-        with st.spinner(
-            "2/5 — Generating the hybrid animation HTML..."
-        ):
-            html = generate_animation_html(
-                groq_key,
-                model,
-                topic.strip(),
+        with st.spinner("Building 2.5D animation HTML..."):
+            html_code = create_animation_html(
+                storyboard,
                 duration,
                 width,
                 height,
-                storyboard
+                fps
             )
-
-            problems = validate_html(html)
-
-            if problems:
-                raise RuntimeError(
-                    "Generated HTML failed validation:\n- "
-                    + "\n- ".join(problems)
-                )
 
         st.success(
-            f"Animation HTML generated ({len(html):,} characters)."
+            f"Animation HTML created successfully "
+            f"({len(html_code):,} characters)."
         )
 
-        with st.spinner(
-            "3/5 — Uploading HTML to your GitHub repository..."
-        ):
-            upload_html_to_repo(
-                github_token,
-                repo,
-                branch,
-                html_path,
-                html
-            )
+        request_id = f"animation-{int(time.time())}"
+        artifact_name = f"video-{request_id}"
 
-        with st.spinner(
-            "4/5 — Starting GitHub rendering workflow..."
-        ):
-            previous_runs = list_workflow_runs(
-                github_token,
-                repo,
-                workflow_file,
-                branch
-            )
-
-            previous_ids = {
-                run["id"]
-                for run in previous_runs
-                if "id" in run
-            }
-
-            inputs = {
-                "html_path": html_path,
-                "request_id": request_id,
-                "duration": str(duration),
-                "width": str(width),
-                "height": str(height),
-                "fps": "30",
-                "artifact_name": artifact_name,
-            }
-
+        with st.spinner("Sending animation to GitHub Actions..."):
             dispatch_workflow(
-                github_token,
-                repo,
-                workflow_file,
-                branch,
-                inputs
+                html_code=html_code,
+                duration=duration,
+                width=width,
+                height=height,
+                fps=fps,
+                request_id=request_id,
+                artifact_name=artifact_name
             )
 
-            run_id = wait_for_run(
-                github_token,
-                repo,
-                workflow_file,
-                branch,
-                previous_ids,
-                request_id
-            )
+        st.success("GitHub rendering workflow started.")
 
-        progress = st.progress(0)
-        status_line = st.empty()
+        with st.spinner("Waiting for GitHub rendering job..."):
+            run_id = find_workflow_run(request_id)
 
-        final_run = None
+        wait_for_workflow(run_id)
 
-        for status, conclusion, run in wait_for_completion(
-            github_token,
-            repo,
-            run_id
-        ):
-
-            final_run = run
-
-            if status == "queued":
-                progress.progress(5)
-                status_line.info(
-                    "GitHub workflow is queued..."
-                )
-
-            elif status == "in_progress":
-                progress.progress(20)
-                status_line.info(
-                    "Rendering frames and encoding MP4 on GitHub..."
-                )
-
-            elif status == "completed":
-                progress.progress(100)
-                status_line.write(
-                    f"Workflow completed: {conclusion}"
-                )
-
-        if (
-            not final_run
-            or final_run.get("conclusion") != "success"
-        ):
-            run_url = (final_run or {}).get("html_url", "")
-
-            raise RuntimeError(
-                "GitHub rendering failed. "
-                f"Open the Actions log for details: {run_url}"
-            )
-
-        with st.spinner(
-            "5/5 — Downloading the finished MP4..."
-        ):
+        with st.spinner("Downloading completed video..."):
             video_bytes = download_video_artifact(
-                github_token,
-                repo,
                 run_id,
                 artifact_name
             )
 
-        st.success("Your animation video is ready.")
+        st.success("Your animation video is ready!")
 
         st.video(video_bytes)
 
         st.download_button(
-            "⬇️ Download MP4",
+            label="⬇️ Download MP4 Video",
             data=video_bytes,
-            file_name=f"{request_id}.mp4",
+            file_name="ai_animation_video.mp4",
             mime="video/mp4",
             use_container_width=True
         )
 
-        if final_run and final_run.get("html_url"):
-            st.markdown(
-                f"[View GitHub render log]({final_run['html_url']})"
-            )
-
-    except Exception as exc:
-        st.error(str(exc))
-        st.info(
-            "If rendering failed, open the linked GitHub Actions "
-            "run and inspect the first failed step."
-        )
+    except Exception as error:
+        st.error(f"Generation failed: {error}")
