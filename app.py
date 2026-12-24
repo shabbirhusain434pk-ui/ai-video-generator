@@ -23,6 +23,7 @@ RATIOS = {
 # ===== Validation function =====
 def validate_code(code, topic):
     code_lower = code.lower()
+
     if "setanimationtime" not in code_lower:
         return False, "Missing setAnimationTime function"
     if "<canvas" not in code_lower:
@@ -34,13 +35,16 @@ def validate_code(code, topic):
     if not any(d in code_lower for d in drawing_calls):
         return False, "No drawing calls found"
 
-    if 'canvas.width' not in code_lower and 'width=' not in code_lower:
-        return False, "Canvas width not set"
-
-    # Check captions/text
     caption_keywords = ["filltext", "caption", "textcontent", "innertext"]
     if not any(k in code_lower for k in caption_keywords):
         return False, "No caption/text found in code"
+
+    bg_keywords = ["createlineargradient", "fillrect(0, 0", "fillrect(0,0", "background"]
+    if not any(k in code_lower for k in bg_keywords):
+        return False, "No background fill found (black gaps risk)"
+
+    if "function" not in code_lower:
+        return False, "No functions found (code too simple)"
 
     return True, "OK"
 
@@ -56,62 +60,39 @@ if st.button("Generate Video"):
 
     width, height = RATIOS[ratio_label]
 
-    # ===== Step 1: Get HTML from Groq (with validation + retry) =====
+    # ===== Step 1: Get HTML from Groq (with validation + retry + feedback) =====
     html_code = None
     last_error = ""
 
+    # Universal rules to apply to every topic
+    universal_rules = f"""
+=== UNIVERSAL RULES (APPLY TO EVERY TOPIC) ===
+1. FILL THE ENTIRE CANVAS: First fill the whole canvas with a background gradient (sky, space, water, etc.). No pixel should remain black or empty.
+2. DRAW ORDER: Always draw from back to front:
+   - Sky/background -> distant mountains/buildings -> main subject -> foreground -> text
+3. CONNECT ELEMENTS: The main subject must TOUCH its base. E.g. wall sits on mountain, building sits on ground. NO floating elements, NO gaps.
+4. USE SHARED COORDINATE FUNCTIONS: If something sits on a surface, define a function like surfaceY(x) and use it for BOTH the surface and the object on top. This guarantees no black gaps.
+5. NO BLACK GAPS: After drawing, the frame must have ZERO black pixels (unless the topic is about space/night). If a gap appears, fill it with sky/ground color.
+6. TEXT ALWAYS VISIBLE: Captions must use a contrasting color (white text with dark shadow, or black text with white background) so they are always readable.
+7. CONTRAST: Ensure the main subject is clearly visible against its background (different color/value).
+8. TIMING: The main subject MUST grow continuously from percent=0 to percent=100. Do NOT finish early.
+9. CAMERA: Add smooth zoom/pan driven by percent.
+10. NO requestAnimationFrame, NO setInterval, NO CSS animations. Everything driven by setAnimationTime(percent).
+11. Output ONLY raw HTML code. No markdown, no explanations, no "html" prefix.
+"""
+
     for attempt in range(3):
         with st.spinner(f"Asking Groq to write the animation code (attempt {attempt+1}/3)..."):
+            feedback_text = ""
+            if last_error:
+                feedback_text = f"\n\nPREVIOUS ATTEMPT FAILED: {last_error}\nFIX THIS ISSUE IN THE NEW CODE.\n"
+
             system_prompt = f"""
 You are an expert HTML5 Canvas animator.
 Create a DETAILED, CINEMATIC animation about: "{topic}".
 Duration: {duration}s. Resolution: {width}x{height}.
-
-=== CRITICAL LAYOUT INSTRUCTIONS ===
-You MUST follow these exact vertical zones (top to bottom) with NO black gaps:
-- SKY: from y=0 to y=50% of height, filled with a smooth blue gradient.
-- MOUNTAINS/LAND: from y=50% to y=75% of height.
-- FOREGROUND: from y=75% to y=100% of height.
-
-IMPORTANT: The background must be fully covered. NO black bars, NO empty gaps.
-
-=== IF TOPIC IS ABOUT THE GREAT WALL OF CHINA ===
-1. Draw a WINDING WALL that sits ON TOP of the mountain ridges (y=50% to y=70%).
-   - The wall MUST FOLLOW the mountain contour (go up and down with peaks).
-   - Wall thickness: 15-25px. Height: 30-50px.
-   - Grey/white stone color with crenellations (battlements) on top.
-   - It grows from left (x=0) to right (x=100%) as percent goes 0->100.
-2. Draw 4 WATCHTOWERS (square towers with pointed roofs) ON the wall.
-3. Draw 5 mountain ridges using Bezier curves, in green/brown colors.
-4. Draw clouds in sky, sun with rays, birds flying.
-5. Foreground: green valley, trees, small worker figures.
-6. Captions at bottom changing 5 times.
-
-=== GENERAL RULE FOR ANY TOPIC ===
-- The main subject must occupy at least 50% of the frame.
-- It must be positioned CORRECTLY relative to its environment.
-- Use gradients, shadows, and glow effects.
-- Add camera zoom/pan.
-- Fill the ENTIRE frame, no blank areas.
-- Minimum 400 lines of detailed JavaScript.
-
-=== TIMING RULES (VERY IMPORTANT) ===
-- The main subject MUST grow continuously from 0% to 100% of the video duration.
-- Do NOT finish building it at 50% or 60%. It must complete exactly at percent=100.
-- Use formula: progress = percent / 100; then scale your growth by progress.
-- For "Great Wall of China": wallEndX = progress * width. At percent=100, wall reaches the right edge.
-- Workers/people should move smoothly left-to-right, NOT bounce up and down.
-
-=== CAPTIONS (MANDATORY) ===
-You MUST include text captions that change over time.
-Use ctx.fillText() inside setAnimationTime to draw text on the canvas.
-Example:
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 28px Arial';
-  ctx.textAlign = 'center';
-  ctx.fillText(captionText, width/2, height - 60);
-Caption text must change at percent 0, 20, 40, 60, 80.
-
+{universal_rules}
+{feedback_text}
 === TECHNICAL ===
 - window.VIDEO_DURATION = {duration};
 - window.VIDEO_FPS = 30;
@@ -119,9 +100,9 @@ Caption text must change at percent 0, 20, 40, 60, 80.
 - window.VIDEO_HEIGHT = {height};
 - window.setAnimationTime = function(percent) {{ ... }};
 - percent is a number from 0 to 100 (NOT 0 to 1).
-- NO requestAnimationFrame, NO setInterval, NO CSS animations.
-- Use Canvas 2D API only. Canvas size = {width}x{height}.
-- Output ONLY raw HTML code, no markdown, no explanations.
+- Canvas 2D API only. Canvas size = {width}x{height}.
+- Minimum 400 lines of detailed JavaScript.
+- Output ONLY raw HTML code.
 """
 
             groq_url = "https://api.groq.com/openai/v1/chat/completions"
