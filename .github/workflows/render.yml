@@ -1,13 +1,12 @@
-
-name: Render Video
+name: Render Animation Video
 
 run-name: Render ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
     inputs:
-      html_path:
-        description: "Path of the HTML file committed to this repository"
+      html_code:
+        description: "Base64 encoded animation HTML"
         required: true
         type: string
 
@@ -32,128 +31,71 @@ on:
         type: string
 
       fps:
-        description: "Frames per second"
+        description: "Video FPS"
         required: true
         type: string
 
       artifact_name:
-        description: "Unique artifact name"
+        description: "Output artifact name"
         required: true
         type: string
 
-
 permissions:
   contents: read
-  actions: read
-
 
 jobs:
   render:
-
     runs-on: ubuntu-latest
-
     timeout-minutes: 30
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-
-      - name: Validate and prepare HTML input
-        shell: bash
-
-        env:
-          HTML_PATH: ${{ inputs.html_path }}
-
-        run: |
-
-          set -euo pipefail
-
-          case "$HTML_PATH" in
-            renders/*/animation.html)
-              ;;
-            *)
-              echo "Rejected unexpected HTML path: $HTML_PATH"
-              exit 1
-              ;;
-          esac
-
-          test -f "$HTML_PATH"
-
-          mkdir -p render-work
-
-          cp "$HTML_PATH" render-work/animation.html
-
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
-
         with:
           node-version: "20"
 
-
-      - name: Install system dependencies
+      - name: Install FFmpeg
         run: |
-
           sudo apt-get update
-
           sudo apt-get install -y ffmpeg
-
-          ffmpeg -version
-
 
       - name: Install Puppeteer
         run: |
-
           npm install --no-save puppeteer
-
           npx puppeteer browsers install chrome
 
-
-      - name: Render frames and encode MP4
-
+      - name: Decode animation HTML
         env:
-
-          HTML_PATH: render-work/animation.html
-
-          OUTPUT_PATH: output.mp4
-
-          FRAMES_DIR: frames
-
-          VIDEO_DURATION: ${{ inputs.duration }}
-
-          VIDEO_WIDTH: ${{ inputs.width }}
-
-          VIDEO_HEIGHT: ${{ inputs.height }}
-
-          VIDEO_FPS: ${{ inputs.fps }}
-
-        run: node render.js
-
-
-      - name: Verify output video
+          HTML_CODE: ${{ inputs.html_code }}
         run: |
-
           set -euo pipefail
+          printf '%s' "$HTML_CODE" | base64 --decode > animation.html
+          test -s animation.html
+          echo "Animation HTML decoded successfully."
+          ls -lh animation.html
 
+      - name: Render animation
+        env:
+          HTML_PATH: animation.html
+          OUTPUT_PATH: output.mp4
+          FRAMES_DIR: frames
+          VIDEO_DURATION: ${{ inputs.duration }}
+          VIDEO_WIDTH: ${{ inputs.width }}
+          VIDEO_HEIGHT: ${{ inputs.height }}
+          VIDEO_FPS: ${{ inputs.fps }}
+        run: |
+          set -euo pipefail
+          node render.js
           test -s output.mp4
-
-          ffprobe -v error \
-            -show_entries format=duration,size \
-            -of default=noprint_wrappers=1 \
-            output.mp4
-
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 output.mp4
 
       - name: Upload rendered video
         uses: actions/upload-artifact@v4
-
         with:
-
           name: ${{ inputs.artifact_name }}
-
           path: output.mp4
-
           if-no-files-found: error
-
-          retention-days: 2
+          retention-days: 1
