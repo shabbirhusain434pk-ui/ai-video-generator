@@ -25,13 +25,23 @@ def validate_code(code, topic):
     code_lower = code.lower()
     if "setanimationtime" not in code_lower:
         return False, "Missing setAnimationTime function"
-    if "<canvas" not in code_lower and "<svg" not in code_lower:
-        return False, "Missing canvas or svg"
-    if len(code) < 3000:
-        return False, "Code too short (less than 3000 chars)"
-    if "wall" in topic.lower() or "china" in topic.lower():
-        if "mountain" not in code_lower and "ridge" not in code_lower:
-            return False, "Wall topic but no mountains/ridges in code"
+    if "<canvas" not in code_lower:
+        return False, "Missing canvas"
+    if len(code) < 4000:
+        return False, "Code too short (less than 4000 chars)"
+
+    drawing_calls = ["fillrect", "arc(", "fillstyle", "strokerect", "lineto", "beziercurveto", "moveto"]
+    if not any(d in code_lower for d in drawing_calls):
+        return False, "No drawing calls found"
+
+    if 'canvas.width' not in code_lower and 'width=' not in code_lower:
+        return False, "Canvas width not set"
+
+    # Check captions/text
+    caption_keywords = ["filltext", "caption", "textcontent", "innertext"]
+    if not any(k in code_lower for k in caption_keywords):
+        return False, "No caption/text found in code"
+
     return True, "OK"
 
 # ===== Inputs =====
@@ -58,16 +68,18 @@ Create a DETAILED, CINEMATIC animation about: "{topic}".
 Duration: {duration}s. Resolution: {width}x{height}.
 
 === CRITICAL LAYOUT INSTRUCTIONS ===
-You MUST follow these exact vertical zones (top to bottom):
-- SKY: from y=0 to y=45% of height
-- MOUNTAINS: from y=45% to y=75% of height
-- FOREGROUND: from y=75% to y=100% of height
+You MUST follow these exact vertical zones (top to bottom) with NO black gaps:
+- SKY: from y=0 to y=50% of height, filled with a smooth blue gradient.
+- MOUNTAINS/LAND: from y=50% to y=75% of height.
+- FOREGROUND: from y=75% to y=100% of height.
+
+IMPORTANT: The background must be fully covered. NO black bars, NO empty gaps.
 
 === IF TOPIC IS ABOUT THE GREAT WALL OF CHINA ===
-1. Draw a WINDING WALL that sits ON TOP of the mountain ridges (y=45% to y=65%).
+1. Draw a WINDING WALL that sits ON TOP of the mountain ridges (y=50% to y=70%).
    - The wall MUST FOLLOW the mountain contour (go up and down with peaks).
    - Wall thickness: 15-25px. Height: 30-50px.
-   - Grey stone color with crenellations (battlements) on top.
+   - Grey/white stone color with crenellations (battlements) on top.
    - It grows from left (x=0) to right (x=100%) as percent goes 0->100.
 2. Draw 4 WATCHTOWERS (square towers with pointed roofs) ON the wall.
 3. Draw 5 mountain ridges using Bezier curves, in green/brown colors.
@@ -80,17 +92,25 @@ You MUST follow these exact vertical zones (top to bottom):
 - It must be positioned CORRECTLY relative to its environment.
 - Use gradients, shadows, and glow effects.
 - Add camera zoom/pan.
-- Add 5+ text captions.
 - Fill the ENTIRE frame, no blank areas.
 - Minimum 400 lines of detailed JavaScript.
 
 === TIMING RULES (VERY IMPORTANT) ===
-- The main subject (wall, building, heart, etc.) MUST grow continuously from 0% to 100% of the video duration.
+- The main subject MUST grow continuously from 0% to 100% of the video duration.
 - Do NOT finish building it at 50% or 60%. It must complete exactly at percent=100.
 - Use formula: progress = percent / 100; then scale your growth by progress.
 - For "Great Wall of China": wallEndX = progress * width. At percent=100, wall reaches the right edge.
 - Workers/people should move smoothly left-to-right, NOT bounce up and down.
-- Captions must change at percent 0, 20, 40, 60, 80 (5 captions total).
+
+=== CAPTIONS (MANDATORY) ===
+You MUST include text captions that change over time.
+Use ctx.fillText() inside setAnimationTime to draw text on the canvas.
+Example:
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 28px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText(captionText, width/2, height - 60);
+Caption text must change at percent 0, 20, 40, 60, 80.
 
 === TECHNICAL ===
 - window.VIDEO_DURATION = {duration};
@@ -98,6 +118,7 @@ You MUST follow these exact vertical zones (top to bottom):
 - window.VIDEO_WIDTH = {width};
 - window.VIDEO_HEIGHT = {height};
 - window.setAnimationTime = function(percent) {{ ... }};
+- percent is a number from 0 to 100 (NOT 0 to 1).
 - NO requestAnimationFrame, NO setInterval, NO CSS animations.
 - Use Canvas 2D API only. Canvas size = {width}x{height}.
 - Output ONLY raw HTML code, no markdown, no explanations.
@@ -204,8 +225,16 @@ You MUST follow these exact vertical zones (top to bottom):
 
     # ===== Step 5: Download artifact =====
     with st.spinner("Fetching video artifact..."):
+        time.sleep(5)
         art_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
         arts = requests.get(art_url, headers=headers_gh).json()
+
+        for _ in range(3):
+            if arts.get("artifacts"):
+                break
+            time.sleep(5)
+            arts = requests.get(art_url, headers=headers_gh).json()
+
         if not arts.get("artifacts"):
             st.error("No artifact found. The render may have failed. Check GitHub Actions logs.")
             st.stop()
