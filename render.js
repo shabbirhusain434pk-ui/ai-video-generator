@@ -10,13 +10,11 @@ const { execSync } = require('child_process');
 
   const html = fs.readFileSync('animation.html', 'utf8');
 
-  // Wait for DOM only (not networkidle0) to avoid timeouts
   await page.setContent(html, { waitUntil: 'domcontentloaded' });
 
-  // Give the page a moment to initialize scripts
-  await page.waitForTimeout(1500);
+  // Native sleep instead of removed page.waitForTimeout
+  await new Promise(resolve => setTimeout(resolve, 1500));
 
-  // Read config from the HTML
   const config = await page.evaluate(() => {
     return {
       duration: window.VIDEO_DURATION || 30,
@@ -41,7 +39,6 @@ const { execSync } = require('child_process');
   }
   fs.mkdirSync('frames', { recursive: true });
 
-  // Ensure setAnimationTime exists; if not, log a warning
   const hasFunction = await page.evaluate(() => typeof window.setAnimationTime === 'function');
   if (!hasFunction) {
     console.log('WARNING: window.setAnimationTime is not defined in the HTML!');
@@ -58,7 +55,6 @@ const { execSync } = require('child_process');
       }
     }, percent);
 
-    // Small wait to allow canvas to paint
     await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
 
     await page.screenshot({
