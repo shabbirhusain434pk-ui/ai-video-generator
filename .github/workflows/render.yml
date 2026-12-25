@@ -78,6 +78,15 @@ jobs:
           echo "Animation HTML decoded successfully."
           ls -lh animation.html
 
+      - name: Upload animation HTML for debugging
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: animation-html-debug-${{ inputs.request_id }}
+          path: animation.html
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Render animation
         env:
           HTML_PATH: animation.html
@@ -94,17 +103,10 @@ jobs:
           ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 output.mp4
 
       - name: Upload rendered video
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact_name }}
           path: output.mp4
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload animation HTML
-        uses: actions/upload-artifact@v4
-        with:
-          name: animation-html-${{ inputs.request_id }}
-          path: animation.html
           if-no-files-found: error
           retention-days: 1
